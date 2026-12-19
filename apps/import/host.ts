@@ -3,8 +3,10 @@ import { modeLayer } from '@ra2remake/mechanics/apps/rules/modes.js'
 import { readFileSync } from 'node:fs'
 import { record } from '@ra2remake/engine/packages/contracts/data.js'
 import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
-import { roster, expansion as yrRoster } from '@ra2remake/game/mods/editions.js'
-import { maps as loadMaps } from '@ra2remake/game/node.js'
+import { editions, roster, expansion as yrRoster } from '@ra2remake/game/mods/editions.js'
+import { maps as loadMaps, modRoot, packageDir, slug } from '@ra2remake/game/node.js'
+import { loadModMaps } from '@ra2remake/importer/mod-maps.mjs'
+import { botSource } from '@ra2remake/game/apps/maps.js'
 import { discover } from './installed.js'
 import { panels, panelArt } from './panel-art.js'
 import { mediaLayer, MediaStack } from './resources.js'
@@ -13,7 +15,7 @@ import { AudioLibrary } from './audio.js'
 import { gzipSync } from 'node:zlib'
 import { battleSettings } from '@ra2remake/mechanics/apps/rules/settings.js'
 import { check } from '@ra2remake/engine/packages/contracts/data.js'
-import { Library } from './library.js'
+import { assetRoot, Library } from './library.js'
 import { battlePacks } from './installed.js'
 import { arena, recipe, mapDefenses } from './arena.js'
 import { landscapeBank, unitBank } from './graphics.js'
@@ -50,8 +52,6 @@ export function createBattleHost() {
 function readyHost() {
   const library = new Library(),
     arsenal = battlePacks()
-  const maps = library.available(loadMaps()),
-    index = new Map(maps.map((m) => [m.hash, m]))
   const local = discover()
   local.warnings.push(...arsenal.warnings)
   const layers = new Map([
@@ -65,6 +65,24 @@ function readyHost() {
       local.warnings.push(folder + ' · BAD_RESOURCES')
       local.mods.delete(id)
     }
+  }
+  const providers = new Map<string, string>()
+  providers.set(botSource.owner, packageDir(modRoot, botSource.folder))
+  for (const { id } of editions)
+    if (!local.missing.includes(id)) providers.set(id, packageDir(modRoot, slug(id)))
+  for (const [id, { folder }] of local.mods)
+    if (!local.unavailable[id]) providers.set(id, packageDir(modRoot, folder))
+  const maps = library.available(loadMaps())
+  const index = new Map(maps.map((m) => [m.hash, m]))
+  for (const entry of loadModMaps(providers, assetRoot, local.warnings)) {
+    const existing = index.get(entry.hash)
+    if (existing) {
+      if (existing.sourcePack !== entry.sourcePack)
+        (existing.additionalProviders ??= []).push(entry.sourcePack)
+      continue
+    }
+    index.set(entry.hash, entry)
+    maps.push(entry)
   }
   const countries = (data: typeof arsenal.base) =>
     Object.fromEntries(
@@ -144,6 +162,7 @@ function readyHost() {
                   modeTags,
                   mapMod,
                   sourcePack,
+                  additionalProviders,
                   userMap,
                   variant,
                   problemSlot,
@@ -168,6 +187,7 @@ function readyHost() {
                   modeTags,
                   mapMod,
                   sourcePack,
+                  additionalProviders,
                   userMap,
                   variant,
                   problemSlot,

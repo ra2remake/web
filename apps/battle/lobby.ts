@@ -89,15 +89,28 @@ export class Lobby {
     const mode = select('mode'),
       source = select('mapMod')
     for (const mod of new Set(
-      maps.map((m) => m.mapMod).filter((id) => !!id && !['user', 'community'].includes(id)),
+      maps
+        .flatMap((m) => [m.mapMod, ...(m.additionalProviders ?? [])])
+        .filter(
+          (id) => !!id && !['user', 'community', 'ww:official-maps', 'ww:community-maps'].includes(id),
+        ),
     ))
       source.add(
         new Option(mod === 'yr' ? tr('尤里的复仇') : mod === 'ra2' ? tr('红色警戒 2') : mod, mod),
       )
-    if (maps.some((m) => m.sourcePack === 'ww:official-maps'))
+    if (
+      maps.some(
+        (m) => m.sourcePack === 'ww:official-maps' || m.additionalProviders?.includes('ww:official-maps'),
+      )
+    )
       source.add(new Option(tr('官方地图库'), 'ww:official-maps'))
     if (maps.some((m) => m.userMap)) source.add(new Option(tr('用户地图库'), 'user'))
-    if (maps.some((m) => m.sourcePack === 'ww:community-maps'))
+    if (
+      maps.some(
+        (m) =>
+          m.sourcePack === 'ww:community-maps' || m.additionalProviders?.includes('ww:community-maps'),
+      )
+    )
       source.add(new Option(tr('社区地图库'), 'ww:community-maps'))
     mode.onchange = () => this.filter()
     source.onchange = () => {
@@ -261,7 +274,11 @@ export class Lobby {
       (m) =>
         (mode ? supported(m, this.modes).includes(mode) : supported(m, this.modes).length > 0) &&
         mapEnabled(m, this.plan) &&
-        (!source || m.mapMod === source || m.sourcePack === source || (source === 'user' && m.userMap)) &&
+        (!source ||
+          m.mapMod === source ||
+          m.sourcePack === source ||
+          m.additionalProviders?.includes(source) ||
+          (source === 'user' && m.userMap)) &&
         (!capacity || m.players === capacity) &&
         (origin === 'all' ||
           m.origin === origin ||
