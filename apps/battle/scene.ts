@@ -1,0 +1,918 @@
+import { SpriteLayer } from './sprite-layer.js'
+import { paintCrater } from './scars.js'
+import { Markers } from './markers.js'
+import { coarseClip } from '@ra2remake/view/apps/render/viewport.js'
+import { contains } from '@ra2remake/view/apps/render/isometric.js'
+import { tr } from '@ra2remake/view/mods/language.js'
+import { isWater } from './particles.js'
+import { drawPlans } from './plans.js'
+import { isEngine } from './motion.js'
+import { EnvironmentAudio } from './ambience.js'
+import { castShadow, paintActor, tracks } from './actors.js'
+import type { Sprite } from './motion.js'
+import { sprite } from './motion.js'
+import {
+  unitLane,
+  siteOrigin,
+  siteClear,
+  withinBase,
+  CELL,
+  wallLine,
+  allied,
+} from '@ra2remake/engine/modules/tactics/api.js'
+import { magneticBeam } from './gunfire.js'
+import { mount } from './actors.js'
+import { heading } from './motion.js'
+import { paintEffects } from './effects.js'
+import type { Row, Point } from '@ra2remake/engine/modules/tactics/api.js'
+import { canPlace, occupied } from '@ra2remake/engine/apps/briefing.js'
+import { Client, element } from './client.js'
+import { Land, diamond, distance, boxDrag } from './land.js'
+
+import { oreKey, wallMask } from '@ra2remake/view/apps/render/terrain.js'
+import { actorDepth, paintOwner } from '@ra2remake/view/apps/render/poses.js'
+export { wallMask }
+interface Draw {
+  depth: number
+  paint: () => void
+}
+export class Scene {
+  readonly land: Land
+  readonly ctx: CanvasRenderingContext2D
+  readonly canvas = element<HTMLCanvasElement>('field')
+  pointer: Point | undefined
+  drag: Point | undefined
+  hover: Row | undefined
+  private readonly roster: Sprite[] = []
+  private readonly markers = new Markers()
+  private readonly routes = new Map<string, Path2D>()
+  get accelerated() {
+    return this.layer.accelerated
+  }
+  close() {
+    this.layer.close()
+  }
+  private readonly labels: { row: Row; x: number; y: number; width: number }[] = []
+  private readonly walls = new Map<number, Row>()
+  private readonly traffic = new Set<number>()
+  private readonly links: Row[] = []
+  private trafficReady = false
+  onLoops?: (sources: ReadonlyMap<string, Point>) => void
+  private readonly ambience: EnvironmentAudio
+  private openUntil = new Map<number, number>()
+  private beacon: { at: Point; time: number; color: string } | undefined
+  constructor(
+    readonly game: Client,
+    private readonly layer = new SpriteLayer(),
+  ) {
+    this.ambience = new EnvironmentAudio(game.data.landscape.cues)
+    this.land = new Land(game, this.canvas, element<HTMLCanvasElement>('radar'))
+    this.ctx = this.canvas.getContext('2d', { alpha: false })!
+  }
+  private alpha = 1
+  private now = 0
+  sprite(row: Row): Sprite {
+    return sprite(this.game, this.land, row, this.alpha, this.now)
+  }
+  private picked: { point: Point; row: Row | undefined } | undefined
+  pick(point: Point) {
+    const click = this.land.world(point)
+    // The post-draw cursor usually asks for the hover just resolved.
+    if (this.picked && click.x === this.picked.point.x && click.y === this.picked.point.y)
+      return this.picked.row
+    let best: Row | undefined,
+      score = Infinity
+    for (const { row, pos, air, lift, building: stationary } of this.roster) {
+      const def = this.game.catalog[row.type]!
+      if (stationary) {
+        const x = click.x - pos.x,
+          y = click.y - pos.y
+        const u = x / 60 + y / 30 + 0.5,
+          v = y / 30 - x / 60 + 0.5
+        if (score > 1.5 && u >= 0 && v >= 0 && u < def.width && v < def.height) {
+          best = row
+          score = 1.5
+        } else if (
+          score > 2 &&
+          Math.abs(x - 15 * (def.width - def.height)) < (def.width + def.height) * 10 &&
+          y > -54 &&
+          y < 10
+        ) {
+          best = row
+          score = 2
+        }
+      } else {
+        const infantry = def.group === 'infantry'
+        const at = { x: pos.x, y: pos.y - lift - (infantry ? 12 : 8) }
+        const delta = distance(click, at) / (infantry ? 18 : air ? 34 : 29) ** 2
+        if (delta <= 1 && delta < score) {
+          best = row
+          score = delta
+        }
+      }
+    }
+    this.picked = { point: click, row: best }
+    return best
+  }
+  private tree(p: Point) {
+    return (
+      ((Math.imul(p.x, 31) ^ Math.imul(p.y, 17)) >>> 0) % Math.max(1, this.game.ground.size('mirage'))
+    )
+  }
+  obstacle(point: Point, cell: Point): Point | undefined {
+    const g = this.game,
+      { width, match } = g.rules.map
+    const known = (k: number) => !g.broken.has(k) && (g.sees(k) || g.remembers(k)) && match!.obstacles[k]
+    // A tree crown can cover another tile. Pick the frontmost visible
+    // opaque pixel, keeping transparent margins available for ground fire.
+    const click = this.land.world(point)
+    let selected: Point | undefined,
+      depth = -Infinity
+    for (const { sprite, pos } of this.land.visibleDecor) {
+      if (pos.y < depth || Math.abs(pos.x - click.x) > 96 || Math.abs(pos.y - click.y) > 160) continue
+      const id = known(sprite.y * width + sprite.x)
+      if (!id || !g.tag(id, 'tree')) continue
+      if (
+        !g.ground.opaque(
+          'decor:' + sprite.name + ':' + sprite.frame,
+          click.x - Math.round(pos.x),
+          click.y - Math.round(pos.y),
+          this.now / 5,
+        )
+      )
+        continue
+      selected = { x: sprite.x, y: sprite.y }
+      depth = pos.y
+    }
+    for (const p of g.budget.scenery ?? []) {
+      const pos = this.land.iso(p)
+      if (
+        pos.y >= depth &&
+        g.ground.opaque('mirage', click.x - Math.round(pos.x), click.y - Math.round(pos.y), this.tree(p))
+      ) {
+        selected = { ...p }
+        depth = pos.y
+      }
+    }
+    return selected ?? (known(cell.y * width + cell.x) ? cell : undefined)
+  }
+  box(a: Point, b: Point) {
+    return this.roster
+      .filter((s) => {
+        if (!s.row.own || s.building) return false
+        const p = this.land.screen({ x: s.pos.x, y: s.pos.y - s.lift - 9 })
+        return (
+          p.x >= Math.min(a.x, b.x) &&
+          p.y >= Math.min(a.y, b.y) &&
+          p.x <= Math.max(a.x, b.x) &&
+          p.y <= Math.max(a.y, b.y)
+        )
+      })
+      .map((s) => s.row.id)
+  }
+  mark(at: Point, color: string) {
+    this.beacon = { at, time: this.game.time, color }
+  }
+  private placement:
+    | { rows: readonly Row[]; sight: Client['sight']; ore: number; blocked: Set<number> }
+    | undefined
+  private occupation() {
+    const g = this.game,
+      rows = g.view.rows,
+      sight = g.sight,
+      ore = sight.oreRevision
+    const last = this.placement
+    if (last && last.rows === rows && last.sight === sight && last.ore === ore) return last.blocked
+    const blocked = occupied(g.publicMap, rows, g.knownOre.values(), g.broken)
+    this.placement = { rows, sight, ore, blocked }
+    return blocked
+  }
+  site(at: Point) {
+    const type = this.game.build,
+      d = this.game.catalog[type]!
+    const point = siteOrigin(at, d)
+    const g = this.game
+    const blocked = this.occupation()
+    const valid = canPlace(g.publicMap, g.view.rows, g.player, type, point, blocked, {
+      has: (k) => g.sees(k),
+    })
+    const extension =
+      valid && d.wallRange
+        ? wallLine(
+            point,
+            d.wallRange,
+            (p) =>
+              g.view.rows.some((row) => row.own && row.type === type && row.x === p.x && row.y === p.y),
+            (p) =>
+              siteClear(g.publicMap, d, g.rules.units[type]!.movement, p, blocked, {
+                has: (k) => g.sees(k),
+              }) && this.land.level(p) === this.land.level(point),
+          )
+        : []
+    return { point, valid, d, extension, blocked }
+  }
+  private connected(row: Row) {
+    const g = this.game,
+      w = g.rules.map.width
+    if (!this.walls.size)
+      for (const r of g.view.rows) if (g.tag(r.type, 'wall')) this.walls.set(r.x + r.y * w, r)
+    return wallMask(row, (p) => {
+      if (p.x < 0 || p.x >= w) return false
+      const adjacent = this.walls.get(p.x + p.y * w)
+      return adjacent?.type === row.type && adjacent.owner === row.owner
+    })
+  }
+  private occupiedGate(r: Row) {
+    const d = this.game.catalog[r.type]!,
+      w = this.game.rules.map.width
+    if (!this.trafficReady) {
+      this.traffic.clear()
+      for (const { row, building, air } of this.roster)
+        if (!building && !air) {
+          this.traffic.add(row.x + row.y * w)
+          const to = row.combat?.moving
+          if (to) this.traffic.add(to.x + to.y * w)
+        }
+      this.trafficReady = true
+    }
+    for (let x = r.x + d.solidRows; x < r.x + d.width; x++)
+      for (let y = r.y; y < r.y + d.height; y++) if (this.traffic.has(x + y * w)) return true
+    return false
+  }
+  private collect() {
+    const { land, game: g } = this
+    const clip = coarseClip(land)
+    this.walls.clear()
+    this.picked = undefined
+    this.roster.length = 0
+    this.links.length = 0
+    this.trafficReady = false
+    for (const row of g.view.rows) {
+      // A beam can cross the viewport with its source outside it.
+      if (row.combat?.tractor) this.links.push(row)
+      if (!row.combat?.inbound && !contains(clip, (row.x - row.y) * 30, (row.x + row.y) * 15)) continue
+      const current = this.sprite(row)
+      if (land.inView(current.pos)) this.roster.push(current)
+    }
+  }
+  draw(fraction?: number) {
+    this.alpha = Math.max(0, Math.min(1, fraction ?? 1))
+    this.now = this.game.time + (fraction === undefined ? 0 : this.alpha)
+    const { game: g, ctx: c, land } = this
+    if (!g.build) this.placement = undefined
+    land.begin(c)
+    this.markers.begin((land.zoom * land.canvas.width) / Math.max(1, land.width))
+
+    for (const { key, pos, at } of land.visibleAttached)
+      if (land.inView(pos) && !isWater(g, at))
+        g.ground.draw(c, key, pos.x, pos.y, 0, g.ground.sample(key, this.now))
+    for (const spot of g.scars.values()) {
+      const p = land.iso(spot),
+        age = this.now - spot.at
+      if (age < 1 || !land.inView(p, 36)) continue
+      c.save()
+      c.globalAlpha *= Math.max(0, Math.min(0.74, (1350 - age) / 300))
+      c.translate(p.x, p.y)
+      c.scale(spot.scale, spot.scale)
+      if (spot.image.startsWith('crater:')) {
+        paintCrater(c, spot)
+      } else g.sprites.draw(c, spot.image, 0, 0)
+      c.restore()
+    }
+    const at = this.pointer ? land.pick(this.pointer) : undefined
+    this.collect()
+    this.ambience.advance(g, this.roster, this.now)
+    if (this.onLoops && !g.quiet) {
+      const sources = new Map<string, Point>()
+      const take = (name: string | undefined, r: Point, pos: Point) => {
+        if (!name || !g.sprites.sounds?.groups[name]?.loop) return
+        const prior = sources.get(name)
+        if (!prior || distance(pos, land.center) < distance(land.iso(prior), land.center))
+          sources.set(name, r)
+      }
+      for (const { pos, key, at } of land.visibleAttached)
+        if (land.inView(pos) && g.remembers(at.x + at.y * g.rules.map.width))
+          take(g.ground.animation(key)?.report, at, pos)
+      for (const { row: r, pos } of this.roster) {
+        const style = g.sprites.actor(r.type)?.sounds
+        if (!style || r.combat?.disabled) continue
+        take(style.ambientsound, r, pos)
+        if (r.own?.status?.bomb) take(g.sprites.sounds?.globals.bombticking, r, pos)
+        if (r.combat?.draining) take(g.sprites.animation('fx:drain')?.report, r, pos)
+        if (r.hp * 2 <= r.maxHp && g.catalog[r.type]!.group !== 'infantry')
+          take(g.sprites.animation('fx:fire01')?.report, r, pos)
+        if (r.own?.status?.charge === g.catalog[r.type]!.charge && g.catalog[r.type]?.special) {
+          const key = 'actor:' + r.type + ':'
+          if (this.now - (g.motion.get(r.id)?.charge ?? -1000) >= g.sprites.duration(key + 'arming'))
+            take(g.sprites.animation(key + 'ready')?.report, r, pos)
+        }
+        if (r.combat?.moving && !isEngine(g, r)) take(style.movesound, r, pos)
+        const fired = g.firing.get(r.id)
+        if (fired && g.time - fired.tick <= 8)
+          take(g.sprites.trace(fired.signal.weapon)?.report?.[0], r, pos)
+      }
+      for (const { tick, signal } of g.notices) {
+        if (signal.type !== 'battle:trace' || !signal.planes) continue
+        const left = signal.due + 1 - this.now
+        if (this.now >= tick && left < 22 && left > -24) {
+          const target = { x: signal.aimX, y: signal.aimY }
+          take('migmoveloop', target, land.iso(target))
+        }
+      }
+      this.ambience.mix(g, land, sources)
+      this.onLoops(sources)
+    }
+    this.hover = this.pointer ? this.pick(this.pointer) : undefined
+    const queue: Draw[] = []
+    for (const field of g.knownOre.values()) {
+      const p = land.iso(field)
+      if (!land.inView(p, 60)) continue
+      if (!g.ground.draw(c, oreKey(field), p.x, p.y)) {
+        c.fillStyle = field.kind === 'ore' ? '#f2c449' : '#72ebe1'
+        for (let i = 0; i < Math.min(5, field.amount); i++) {
+          c.beginPath()
+          c.ellipse(p.x + ((i * 13) % 29) - 14, p.y + ((i * 7) % 11) - 5, 4, 3, 0, 0, 2 * Math.PI)
+          c.fill()
+        }
+      }
+      const seed = (Math.imul(field.x, 1327) ^ Math.imul(field.y, 7151)) >>> 0
+      const phase = (this.now + seed) % ((field.kind === 'gem' ? 160 : 260) + (seed % 140))
+      if (phase < 12)
+        g.sprites.draw(c, 'fx:spark', p.x + (seed % 29) - 14, p.y - 7 + (seed % 11), 0, phase * 0.5)
+    }
+    for (const a of g.budget.hazards) {
+      const p = land.iso(a.at),
+        radius = a.range * 42.43
+      if (!land.inView(p, radius)) continue
+      c.save()
+      c.translate(p.x, p.y)
+      c.globalAlpha *= a.intensity === undefined ? 1 : Math.max(0.15, a.intensity / 100)
+      c.scale(1, 0.5)
+      const tint = c.createRadialGradient(0, 0, 0, 0, 0, radius)
+      tint.addColorStop(0, '#65ff2477')
+      tint.addColorStop(0.72, '#7cff2033')
+      tint.addColorStop(1, '#81ff2000')
+      c.fillStyle = tint
+      c.fillRect(-radius, -radius, radius * 2, radius * 2)
+      c.restore()
+    }
+    for (const at of g.budget.crates) {
+      const p = land.iso(at)
+      if (!g.ground.draw(c, 'crate', p.x, p.y)) {
+        c.fillStyle = '#bc8851'
+        c.fillRect(p.x - 10, p.y - 9, 20, 13)
+        c.strokeStyle = '#553412'
+        c.strokeRect(p.x - 10, p.y - 9, 20, 13)
+      }
+    }
+    for (const { sprite, pos, flat } of land.visibleDecor) {
+      if (!land.inView(pos)) continue
+      const key = land.terrain.decoration(sprite, g.broken)
+      if (!key) continue
+      if (flat) {
+        g.ground.draw(c, key, pos.x, pos.y)
+        continue
+      }
+      let age = this.now / 5
+      if (sprite.name.startsWith('tibtre')) {
+        const vent = g.notices.findLast(
+          (e) =>
+            e.signal.type === 'battle:notice' &&
+            e.signal.kind === 'ore:spawned' &&
+            e.signal.x === sprite.x &&
+            e.signal.y === sprite.y,
+        )
+        const elapsed = vent ? this.now - vent.tick : Infinity
+        age = elapsed >= 0 && elapsed < 24 ? (elapsed * g.ground.size(key)) / 24 : 0
+      }
+      g.ground.draw(c, key + ':shadow', pos.x, pos.y, 0, age)
+      queue.push({
+        depth: pos.y,
+        paint: () => {
+          g.ground.draw(c, key, pos.x, pos.y, 0, age)
+        },
+      })
+    }
+    const tree = (cell: Point, pos: Point) => {
+      const f = this.tree(cell)
+      g.ground.draw(c, 'mirage:shadow', pos.x, pos.y, 0, f)
+      queue.push({
+        depth: pos.y,
+        paint: () => {
+          g.ground.draw(c, 'mirage', pos.x, pos.y, 0, f)
+        },
+      })
+    }
+    for (const cell of g.budget.scenery ?? []) {
+      const pos = land.iso(cell)
+      if (land.inView(pos)) tree(cell, pos)
+    }
+    // Map objects outside LocalSize can project into the viewport. They
+    // have no simulation entity and must stay out of the selection roster.
+    if (!g.shroud)
+      for (const item of g.data.landscape.border) {
+        const pos = land.iso(item)
+        const d = g.catalog[item.type]
+        if (!d || !land.inView(pos)) continue
+        const key = 'actor:' + item.type
+        g.sprites.draw(c, key + ':base', pos.x, pos.y)
+        g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
+        queue.push({
+          depth: pos.y + (d.width + d.height - 2) * 9,
+          paint: () => {
+            if (item.hp > 128 || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y))
+              g.sprites.draw(c, key, pos.x, pos.y)
+          },
+        })
+      }
+    // Old sightings are scenery only. They never become selectable entities.
+    for (const [cell, memory] of g.structures) {
+      if (g.contacts.has(cell) || (g.shroud && !memory.seen)) continue
+      const pos = land.iso(memory)
+      if (!land.inView(pos)) continue
+      const key = 'actor:' + memory.type,
+        d = g.catalog[memory.type]!
+      g.sprites.draw(c, key + ':base', pos.x, pos.y, memory.owner)
+      g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
+      queue.push({
+        depth: pos.y + (d.width + d.height - 2) * 9,
+        paint: () => {
+          c.save()
+          if (memory.seen) c.globalAlpha = 0.72
+          if (!memory.damaged || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y, memory.owner))
+            g.sprites.draw(c, key, pos.x, pos.y, memory.owner)
+          c.restore()
+        },
+      })
+    }
+    for (const [id, end] of this.openUntil) if (end < g.time) this.openUntil.delete(id)
+    this.routes.clear()
+    const layer = this.layer.begin(c, this.roster.length)
+    this.markers.layer = g.sprites.layer = g.ground.layer = layer
+    try {
+      for (const sprite of this.roster) {
+        const { row: r, pos, air } = sprite,
+          d = g.catalog[r.type]!,
+          key = 'actor:' + r.type
+        if ((r.combat?.packingUntil ?? 0) > this.now) continue
+        if (r.combat?.camouflaged && g.ground.exists('mirage') && (this.now + 17 * r.id) % 120 < 36) {
+          tree(r, pos)
+          if (g.selected.has(r.id) || this.hover?.id === r.id) this.indicator(sprite)
+          continue
+        }
+        const disguise = r.own?.status?.disguise
+        const visible = disguise ? { ...sprite, row: { ...r, ...disguise } } : sprite
+        const highlight = g.selected.has(r.id) || this.hover?.id === r.id
+        if (!sprite.building) tracks(c, g, visible, this.now)
+        if (sprite.building) {
+          g.sprites.draw(c, key + ':base', pos.x, pos.y, paintOwner(r))
+          // Ground selection belongs behind the open roof and factory interior.
+          if (highlight) this.indicator(sprite)
+          const gate = r.combat?.gate
+          if (gate?.air && g.sprites.exists(key + ':roofopen') && g.sprites.exists(key + ':roof')) {
+            sprite.roof = true
+            if (r.hp * 2 > r.maxHp || !g.sprites.draw(c, key + ':roof:damaged', pos.x, pos.y, r.owner))
+              g.sprites.draw(c, key + ':roof', pos.x, pos.y, r.owner)
+          } else if (!gate?.air && d.exit && g.sprites.exists(key + ':open')) {
+            const busy = !!gate || this.occupiedGate(r)
+            if (busy) this.openUntil.set(r.id, g.time + 6)
+            if (this.openUntil.has(r.id)) {
+              sprite.open = true
+              if (r.hp * 2 > r.maxHp || !g.sprites.draw(c, key + ':apron:damaged', pos.x, pos.y, r.owner))
+                g.sprites.draw(c, key + ':apron', pos.x, pos.y, r.owner)
+            }
+          }
+          castShadow(c, g, sprite, this.now, g.tag(r.type, 'wall') ? this.connected(r) : 0)
+        } else if (!castShadow(c, g, visible, this.now, 0)) {
+          this.markers.shadow(c, pos.x + 4, pos.y + 2, d.group === 'infantry' ? 7 : air ? 19 : 17)
+        }
+        if (highlight && !sprite.building) this.indicator(sprite)
+        queue.push({
+          depth: actorDepth(g, sprite, this.now),
+          paint: () => this.actor(visible),
+        })
+      }
+      if (this.routes.size) {
+        layer?.flush()
+        this.drawRoutes()
+      }
+      queue.sort((a, b) => a.depth - b.depth)
+      for (const item of queue) item.paint()
+    } finally {
+      this.markers.layer = g.sprites.layer = g.ground.layer = undefined
+      layer?.end()
+    }
+    for (const row of this.links) {
+      const link = row.combat?.tractor
+      if (!link) continue
+      const victim = g.row(link.target)
+      if (!victim) continue
+      const a = this.sprite(row),
+        b = this.sprite(victim)
+      if (!land.inView(a.pos, 340) && !land.inView(b.pos, 340)) continue
+      const box = g.catalog[victim.type]!
+      const endpoint = b.building
+        ? {
+            x: b.pos.x + 15 * (box.width - box.height),
+            y: b.pos.y + 7.5 * (box.width + box.height - 2) - 23,
+          }
+        : { x: b.pos.x, y: b.pos.y - b.lift - 7 }
+      const slots = g.sprites.actor(row.type)?.mounts
+      const slot = slots?.[link.weapon] ?? slots?.primary
+      const offset = slot ? mount(heading(row, victim), slot[0], slot[1], slot[2]) : { x: 0, y: -14 }
+      magneticBeam(c, { x: a.pos.x + offset.x, y: a.pos.y + offset.y - a.lift }, endpoint, this.now)
+    }
+    for (const seg of g.budget.beams ?? []) {
+      const a = land.iso(seg.a),
+        b = land.iso(seg.b)
+      magneticBeam(c, { x: a.x, y: a.y - 17 }, { x: b.x, y: b.y - 42 }, this.now)
+    }
+    if (g.notices.length) paintEffects(c, g, land, this.now)
+    land.fog(c)
+    if (g.drafts.active || g.selected.size) drawPlans(c, g, land, this.now)
+    this.labels.length = 0
+    this.markers.beginOverlay(c, this.roster.length)
+    for (const s of this.roster) {
+      if (s.building) this.status(s)
+      if (s.row.combat?.bomb) {
+        const d = g.catalog[s.row.type]!
+        g.sprites.draw(
+          c,
+          'fx:bombcurs',
+          s.pos.x + (s.building ? 15 * (d.width - d.height) : 0),
+          s.pos.y - (s.building ? 75 : s.lift + 48),
+          0,
+          this.now * 0.6,
+        )
+      }
+      if (s.row.combat?.rank) this.insignia(s)
+      if (
+        g.healthBars ||
+        g.selected.has(s.row.id) ||
+        this.hover?.id === s.row.id ||
+        (s.row.own && s.row.hp < s.row.maxHp)
+      )
+        this.health(s)
+    }
+    this.markers.endOverlay(c)
+    // Hover labels, ammunition and power status stay above clustered bars.
+    for (const { row, x, y, width } of this.labels) this.caption(row, x, y, width)
+    const mark = this.beacon
+    if (mark && this.now - mark.time < 14) {
+      const point = land.iso(mark.at)
+      c.strokeStyle = mark.color
+      c.lineWidth = 2
+      c.beginPath()
+      c.ellipse(
+        point.x,
+        point.y,
+        18 - (this.now - mark.time),
+        9 - (this.now - mark.time) / 2,
+        0,
+        0,
+        Math.PI * 2,
+      )
+      c.stroke()
+    }
+    if (at && g.tool === 'place' && g.build) this.preview(at)
+    else if (at && g.tool === 'special') {
+      const launcher = g.row(g.launcher)
+      const size = launcher ? g.catalog[launcher.type]!.range : 2
+      const p = land.iso(at)
+      c.beginPath()
+      const ability = launcher && g.catalog[launcher.type]!.special
+      if (ability === 'shield' || ability === 'teleport' || ability === 'control') {
+        diamond(c, land.iso({ x: at.x - size, y: at.y - size }), 2 * size + 1, 2 * size + 1)
+      } else c.ellipse(p.x, p.y, size * 42, size * 21, 0, 0, Math.PI * 2)
+      c.strokeStyle = '#ffcc6b'
+      c.fillStyle = '#ffbf3930'
+      c.lineWidth = 1.5
+      c.fill()
+      c.stroke()
+    }
+    if (this.drag && this.pointer && boxDrag(this.drag, this.pointer)) {
+      const a = land.world(this.drag),
+        b = land.world(this.pointer)
+      c.lineWidth = 1 / land.zoom
+      c.strokeStyle = '#b5fc9b'
+      c.fillStyle = 'rgba(100,235,126,.10)'
+      c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
+      c.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y)
+    }
+    land.drawRadar()
+  }
+  private actor(s: Sprite) {
+    const mask = s.building && this.game.tag(s.row.type, 'wall') ? this.connected(s.row) : 0
+    if (!paintActor(this.ctx, this.game, s, this.now, mask))
+      this.placeholder(s, Math.round(s.pos.x), Math.round(s.pos.y - s.lift))
+  }
+  // Keep mod prototypes and incomplete local installations playable.
+  private placeholder(s: Sprite, x: number, y: number) {
+    this.game.sprites.flush()
+    const c = this.ctx,
+      g = this.game,
+      r = s.row,
+      d = g.catalog[r.type]!
+    const color = g.colors[r.owner] ?? '#abb2bb'
+    c.save()
+    c.lineWidth = 1.5
+    c.fillStyle = color
+    c.strokeStyle = '#121820'
+    c.beginPath()
+    if (s.building) {
+      diamond(c, s.pos, d.width, d.height)
+      c.fillStyle = '#1a2430df'
+      c.strokeStyle = color
+      c.fill()
+      c.stroke()
+      const w = Math.max(25, Math.min(100, 20 * (d.width + d.height)))
+      const title = g.label(r.type),
+        cx = x + (d.width - d.height) * 15,
+        cy = y + (d.width + d.height - 2) * 7.5
+      c.fillStyle = color
+      c.fillRect(cx - w / 2, cy - 15, w, 4)
+      c.fillStyle = '#f2f5f9'
+      c.textAlign = 'center'
+      c.font = 'bold 12px sans-serif'
+      c.fillText(title, cx, cy + 4, w)
+    } else {
+      if (s.air) {
+        c.moveTo(x, y - 19)
+        c.lineTo(x + 20, y + 8)
+        c.lineTo(x, y + 1)
+        c.lineTo(x - 20, y + 8)
+        c.closePath()
+      } else if (d.group === 'infantry') {
+        c.ellipse(x, y - 7, 5, 9, 0, 0, Math.PI * 2)
+      } else c.roundRect(x - 14, y - 15, 28, 18, 4)
+      c.fill()
+      c.stroke()
+      if (d.group !== 'infantry') {
+        c.fillStyle = '#102036'
+        c.textAlign = 'center'
+        c.font = 'bold 10px sans-serif'
+        c.fillText(g.tag(r.type, 'mcv') ? tr('基地车') : g.label(r.type).slice(0, 2), x, y - 3, 23)
+      }
+    }
+    c.restore()
+  }
+  private indicator(s: Sprite) {
+    const { ctx: c, game: g } = this,
+      { pos: p, row: r } = s
+    const d = g.catalog[r.type]!,
+      color =
+        r.owner === g.player
+          ? '#79ff65'
+          : allied(g.rules, r.owner, g.player)
+            ? '#68e7ff'
+            : r.owner
+              ? '#fa5652'
+              : '#fede7e'
+    if (s.building) {
+      this.game.sprites.flush()
+      c.lineWidth = 1.6
+      c.strokeStyle = color
+      c.fillStyle = color + '12'
+      c.beginPath()
+      diamond(c, p, d.width, d.height)
+      c.fill()
+      c.stroke()
+    } else this.markers.ring(c, p.x, p.y, d.group === 'infantry' ? 12 : 24, color)
+    if (r.own && g.selected.has(r.id) && !g.drafts.orders.has(r.id) && !r.own.status?.plan) {
+      const o = r.own.order
+      const target =
+        o.kind === 'attack'
+          ? g.row(o.target)
+          : o.kind === 'move' || o.kind === 'bombard'
+            ? o.destination
+            : r.own.status?.rally
+      if (target) {
+        const to = this.land.iso(target)
+        const color = o.kind === 'attack' || o.kind === 'bombard' ? '#ff4939' : '#b4ff75'
+        let path = this.routes.get(color)
+        if (!path) this.routes.set(color, (path = new Path2D()))
+        path.moveTo(p.x, p.y)
+        path.lineTo(to.x, to.y)
+      }
+    }
+  }
+  private drawRoutes() {
+    const {
+      ctx: c,
+      land: { zoom },
+    } = this
+    c.save()
+    c.setLineDash([8 / zoom, 4 / zoom])
+    c.lineDashOffset = -(this.now % 12) / zoom
+    for (const [color, path] of this.routes) {
+      c.strokeStyle = '#04140e9c'
+      c.lineWidth = 4 / zoom
+      c.stroke(path)
+      c.strokeStyle = color
+      c.lineWidth = 2.3 / zoom
+      c.stroke(path)
+    }
+    c.restore()
+  }
+  private status(s: Sprite) {
+    const { ctx: c, game: g } = this,
+      { row: r, pos } = s,
+      d = g.catalog[r.type]!
+    const x = Math.round(pos.x + (d.width - d.height) * 15)
+    if (r.combat?.repairing) {
+      const y = Math.round(pos.y + (d.width + d.height - 2) * 7.5 - 31)
+      if (!g.sprites.draw(c, 'status:repair', x, y, 0, this.now / 3)) {
+        c.fillStyle = '#9bff85'
+        c.fillRect(x - 8, y - 2, 16, 4)
+        c.fillRect(x - 2, y - 8, 4, 16)
+      }
+    }
+    const producer = r.own?.status?.primary && unitLane(d)
+    if (producer && g.multipleFactories.has(producer) && !r.combat?.construction) {
+      const y = Math.round(pos.y + (d.width + d.height) * 9)
+      c.save()
+      c.translate(x, y)
+      c.scale(1 / this.land.zoom, 1 / this.land.zoom)
+      c.font = 'bold 13px "Microsoft YaHei",sans-serif'
+      c.textAlign = 'center'
+      c.strokeStyle = '#12161d'
+      c.lineWidth = 3
+      c.fillStyle = '#ffe573'
+      c.strokeText(tr('主要'), 0, 0)
+      c.fillText(tr('主要'), 0, 0)
+      c.restore()
+    }
+  }
+  private insignia(s: Sprite) {
+    const small = this.game.catalog[s.row.type]!.group === 'infantry',
+      z = this.land.zoom
+    const scale = Math.max(0.78, Math.min(1.2, z)) / z
+    this.markers.rank(
+      this.ctx,
+      s.pos.x + (small ? 10 : 18),
+      s.pos.y - s.lift - (small ? 20 : 22),
+      s.row.combat!.rank,
+      scale,
+    )
+  }
+  private health(s: Sprite) {
+    const { row: r, pos, air } = s,
+      { ctx: c, game: g } = this
+    const d = g.catalog[r.type]!,
+      ratio = r.hp / r.maxHp,
+      w = s.building ? Math.max(38, 12 * (d.width + d.height)) : d.group === 'infantry' ? 22 : 38
+    const x = Math.round(pos.x + (s.building ? 15 * (d.width - d.height) : 0) - w / 2),
+      y = Math.round(pos.y) - (s.building ? 55 : air ? s.lift + 35 : d.group === 'infantry' ? 36 : 33)
+    const selected = g.selected.has(r.id)
+    const h = selected ? Math.max(6, Math.ceil(4 / this.land.zoom)) : 4
+    this.markers.health(c, x, y, w, h, ratio, selected)
+    if (r.combat?.care) {
+      const flash = g.time - (r.combat.healedAt ?? -100) < 10
+      this.markers.care(c, x - 10, y + h / 2, r.combat.care, flash)
+    }
+    const status = r.own?.status
+    if (
+      this.hover?.id === r.id ||
+      (r.own && selected && g.selected.size === 1) ||
+      status?.cargo ||
+      status?.ammo ||
+      status?.awaitingFunds ||
+      r.combat?.passengers ||
+      r.combat?.disabled
+    )
+      this.labels.push({ row: r, x, y, width: w })
+  }
+  private caption(r: Row, x: number, y: number, w: number) {
+    const { game: g, ctx: c } = this,
+      d = g.catalog[r.type]!
+    if (this.hover?.id === r.id || (r.own && g.selected.has(r.id) && g.selected.size === 1)) {
+      c.textAlign = 'center'
+      c.font = 'bold 12px "Microsoft YaHei", sans-serif'
+      c.lineWidth = 3
+      c.strokeStyle = '#080b10'
+      c.fillStyle = '#f4f3db'
+      const name = g.label(r.type)
+      c.strokeText(name, x + w / 2, y - 6)
+      c.fillText(name, x + w / 2, y - 6)
+    }
+    const status = r.own?.status,
+      meta = r.combat!
+    const n =
+      meta.passengers ||
+      (status?.cargo ? Math.ceil((status.cargo * 5) / Math.max(1, d.storage)) : 0) ||
+      status?.ammo ||
+      0
+    for (let k = 0; k < n; k++) {
+      c.fillStyle = '#0c141a'
+      c.fillRect(x + k * 5, y + 5, 5, 5)
+      c.fillStyle = status?.cargo ? '#fed263' : '#9bd3ff'
+      c.fillRect(x + 1 + k * 5, y + 6, 3, 3)
+    }
+    if (status?.awaitingFunds || meta.disabled) {
+      c.fillStyle = '#ffe488'
+      c.font = 'bold 14px sans-serif'
+      c.textAlign = 'left'
+      c.fillText(meta.disabled ? 'ϟ' : '$', x + w + 3, y + 6)
+    }
+  }
+  private preview(at: Point) {
+    const { game: g, ctx: c, land } = this
+    const { point, valid, d, extension, blocked } = this.site(at),
+      p = land.iso(point)
+    c.save()
+    const unit = g.rules.units[g.build]!
+    const anchored =
+      valid ||
+      g.view.rows.some((r) => {
+        const a = g.catalog[r.type]!
+        return (
+          (r.owner === g.player ||
+            (g.rules.map.match?.allyBase !== false &&
+              allied(g.rules, g.player, r.owner) &&
+              g.tag(r.type, 'yard'))) &&
+          a.anchor &&
+          withinBase(point, d, r, a)
+        )
+      })
+    const range = Math.max(
+      d.gapRadius,
+      ...[...unit.weapons, d.secondary, ...d.antiAir].map((k) => (g.rules.weapons[k]?.range ?? 0) / CELL),
+    )
+    if (range > 0 && (d.group === 'defense' || d.gapRadius)) {
+      const ring = (origin: Point, preview: boolean) => {
+        const center = land.iso(origin)
+        c.save()
+        c.lineWidth = (preview ? 2 : 1.5) / land.zoom
+        if (!preview) c.setLineDash([7 / land.zoom, 4 / land.zoom])
+        c.strokeStyle = preview ? '#fff379' : '#71daff'
+        c.fillStyle = preview ? '#ffe7550e' : '#42d6ff08'
+        c.beginPath()
+        c.ellipse(
+          center.x + 15 * (d.width - d.height),
+          center.y + 7.5 * (d.width + d.height - 2),
+          30 * Math.SQRT2 * range,
+          15 * Math.SQRT2 * range,
+          0,
+          0,
+          Math.PI * 2,
+        )
+        c.fill()
+        c.stroke()
+        c.restore()
+      }
+      for (const r of g.view.rows) if (r.owner === g.player && r.type === g.build) ring(r, false)
+      ring(point, true)
+    }
+    c.lineWidth = 1.55 / land.zoom
+    for (let j = 0; j < d.height; j++)
+      for (let i = 0; i < d.width; i++) {
+        c.beginPath()
+        const cell = { x: point.x + i, y: point.y + j }
+        const free =
+          anchored &&
+          land.level(cell) === land.level(point) &&
+          siteClear(g.publicMap, { width: 1, height: 1 }, unit.movement, cell, blocked, {
+            has: (k) => g.sees(k),
+          })
+        c.fillStyle = free ? '#0eff4cbb' : '#ff172dcc'
+        c.strokeStyle = free ? '#9cff95' : '#ffac8f'
+        diamond(c, land.iso(cell))
+        c.fill()
+        c.stroke()
+      }
+    for (const cell of extension) {
+      c.beginPath()
+      diamond(c, land.iso(cell))
+      c.fill()
+      c.stroke()
+    }
+    const name = 'actor:' + g.build
+    c.globalAlpha = 0.55
+    const layers = g.sprites.actor(g.build)?.layerOrder ?? ['anim0']
+    for (const layer of [
+      ':base',
+      ':shadow',
+      '',
+      ':back',
+      ':front',
+      ':charge',
+      ...layers.map((id) => ':' + id),
+      ':turret:0',
+    ])
+      g.sprites.draw(
+        c,
+        name + layer,
+        p.x,
+        p.y,
+        g.player,
+        layer.startsWith(':anim') ? Math.floor(g.sprites.size(name + layer) / 2) : 0,
+      )
+    c.globalAlpha = 1
+    c.beginPath()
+    diamond(c, p, d.width, d.height)
+    c.strokeStyle = valid ? '#b4ff95' : '#ff8679'
+    c.lineWidth = 1.5
+    c.stroke()
+    c.restore()
+  }
+}

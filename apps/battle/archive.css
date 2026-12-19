@@ -1,0 +1,239 @@
+#libraryBox {
+  width: min(790px, 95vw);
+  --shelf: #10171b;
+}
+.archiveContent {
+  background: linear-gradient(145deg, #1b2529, #0a1115);
+  padding: 18px 20px;
+}
+#archiveCurrent,
+.fileTabs,
+#archiveCurrent label,
+#transport,
+#jumpForm {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#archiveCurrent {
+  padding-bottom: 18px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #464f4e;
+}
+#archiveCurrent label {
+  color: var(--gold);
+  font-weight: bold;
+  flex: 1;
+}
+#archiveName {
+  width: 100%;
+  flex: 1;
+  min-width: 100px;
+}
+#archiveName,
+#frameNumber {
+  user-select: text;
+  background: #0a1215;
+  accent-color: var(--gold);
+}
+.fileTabs button[aria-pressed='true'] {
+  color: #ffe485;
+  box-shadow: inset 0 -3px #de9e37;
+}
+#archiveList {
+  margin: 12px 0 0;
+  height: clamp(115px, 39dvh, 370px);
+  background: #070e11;
+  box-shadow:
+    0 0 0 1px #526064,
+    inset 0 0 12px #000;
+  padding: 4px;
+  overflow: auto;
+  scrollbar-color: #747c77 #13191c;
+}
+#archiveList > p {
+  display: grid;
+  place-content: center;
+  color: #a7b3b7;
+  text-align: center;
+  height: 100%;
+  line-height: 2;
+  margin: 0;
+  white-space: pre-line;
+}
+#archiveList .record {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 15px;
+  text-align: left;
+  align-items: center;
+  font-weight: normal;
+  letter-spacing: normal;
+  font-size: 14px;
+  padding: 10px 14px;
+  min-height: 67px;
+  color: #f3f0d6;
+  background: linear-gradient(107deg, #243136, #10191e);
+  box-shadow: none;
+  border-radius: 0;
+  border: 1px solid #344045;
+  border-left: 4px solid #576b75;
+  margin: 1px 0;
+  text-shadow: none;
+}
+#archiveList .record[aria-pressed='true'] {
+  color: var(--gold);
+  border-color: #b8903b;
+  border-left-color: #ffd06b;
+  background: linear-gradient(107deg, #493a24, #1d2426);
+}
+#archiveList .record:hover,
+#archiveList .record:focus-visible {
+  border-color: #efd375;
+}
+.record > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.record small,
+.archiveContent > small {
+  color: #aabcc4;
+  font-size: 12px;
+}
+.record time,
+.record span {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.record span {
+  color: #cad3d0;
+  font-size: 12px;
+}
+#archiveNotice {
+  margin: 13px 0 6px;
+  color: var(--gold);
+  line-height: 1.5;
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+#archiveNotice[data-error] {
+  color: #ffa89a;
+}
+#removeFile[data-confirm] {
+  color: #ff9180;
+}
+#libraryBox .consoleEnd {
+  flex-wrap: wrap;
+}
+#transport {
+  flex: none;
+  padding: 5px 11px;
+  border-bottom: 1px solid #515e6d;
+  box-shadow: inset 0 -3px #131b23;
+  background: linear-gradient(#1b2531, #111823);
+  font-variant-numeric: tabular-nums;
+  z-index: 2;
+  line-height: 22px;
+}
+body:not([data-page='battle']) #transport {
+  display: none;
+}
+#transport b,
+#position {
+  color: var(--bright);
+}
+#transport button {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+#timeline {
+  flex: 1;
+  min-width: 50px;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
+  border: 0;
+  background: none;
+  accent-color: #ecc664;
+  cursor: ew-resize;
+}
+#position {
+  font:
+    14px Consolas,
+    monospace;
+  text-align: center;
+}
+#playbackState {
+  color: #a9c6d5;
+  font-size: 12px;
+}
+#jumpForm {
+  padding: 18px;
+}
+#frameNumber {
+  width: 124px;
+}
+#seeking progress {
+  width: min(44vw, 440px);
+  accent-color: var(--bright);
+}
+@media (max-width: 1080px) {
+  header button,
+  header select {
+    padding-inline: 5px;
+  }
+  #config {
+    display: none;
+  }
+}
+@media (max-width: 780px) {
+  #archiveCurrent {
+    flex-wrap: wrap;
+  }
+  #archiveCurrent label {
+    flex-basis: 100%;
+  }
+  .fileTabs {
+    flex-wrap: wrap;
+  }
+  #transport {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  #timeline {
+    order: 1;
+    flex-basis: 100%;
+  }
+  #archiveList .record {
+    font-size: 13px;
+    padding: 8px;
+    gap: 4px;
+  }
+  .archiveContent {
+    padding: 11px;
+  }
+  #seat {
+    max-width: 116px;
+  }
+}
+#playbackError {
+  color: #ffb39e;
+  background: #441e15;
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+body:not([data-page='battle']) #playbackError {
+  display: none;
+}
+#autoResult {
+  display: block;
+  padding: 0 24px 12px;
+  color: #ffdb9b;
+}
+#autoResult:empty {
+  display: none;
+}

@@ -1,0 +1,485 @@
+import { mapEnabled } from '@ra2remake/game/apps/maps.js'
+import { bindImports } from './imports.js'
+import { SpriteLayer } from './sprite-layer.js'
+import { FrameClock } from '@ra2remake/view/apps/render/pacing.js'
+import { mapTitle } from './captions.js'
+import { bindMarkup } from '../web/markup.js'
+import { tr, setLanguage, language, isLanguage } from '@ra2remake/view/mods/language.js'
+import { buildWorld } from '../scene.js'
+import type { Recipe } from '../scene.js'
+import { battleSettings } from '@ra2remake/mechanics/apps/rules/settings.js'
+import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
+import { Settings, modError } from './settings.js'
+import { LibraryPanel } from './archive.js'
+import { bindPlayback } from './playback.js'
+import { describe, resolveRecord } from '@ra2remake/game/apps/local-match.js'
+import type { Archive, Launch } from '@ra2remake/game/apps/local-match.js'
+import { available, readProfile } from './profile.js'
+import type { Profile } from './profile.js'
+import { Media } from './media.js'
+import { Soundtrack } from './audio.js'
+import { Mixer, preview, stopPreview, unlockAudio } from './mixer.js'
+import { Client, button, playbackRate, clock, element, countryName, select, say } from './client.js'
+import type { Entry } from './client.js'
+import { Lobby } from './lobby.js'
+import type { Setup } from './lobby.js'
+import { Panel } from './panel.js'
+import { Controls } from './input.js'
+import { Scene } from './scene.js'
+import { matchNotes } from './notes.js'
+import { Textures, colors as teamColors } from './textures.js'
+
+const query = new URLSearchParams(location.search)
+const load = element('loading'),
+  progress = element<HTMLProgressElement>('progress')
+const soundtrack = new Soundtrack()
+let profile: Profile
+let menu: Media
+let lobby: Lobby | undefined
+let archive: LibraryPanel
+let active:
+  | {
+      media: Media
+      game: Client
+      panel: Panel
+      controls: Controls
+      scene: Scene
+      mixer: Mixer
+      launch: Launch
+      playback: ReturnType<typeof bindPlayback>
+    }
+  | undefined
+const timeline = new FrameClock(() => performance.now())
+let previous = performance.now(),
+  reported = false
+
+async function fetchLocal(path: string) {
+  const response = await fetch(path)
+  if (!response.ok) throw Error(await response.text())
+  return response
+}
+export function failure(error: unknown) {
+  const reason = modError(error)
+  const missing = reason.match(/NO_DEPLOYMENT_AREA (\d+)/)
+  const message = missing ? tr('玩家 {0} 的出生点附近无法展开，请更换位置或减少人数', missing[1]) : reason
+  document.body.dataset.failure = message
+  console.error(error)
+  load.hidden = false
+  element('loadStatus').textContent = tr('载入失败 · {0}', message)
+  button('retry').hidden = !lobby
+  button('failedMenu').hidden = !menu
+}
+async function start(
+  { params, entry, seed, auto, catalog, plan, media, colors, strategies }: Setup,
+  review?: string,
+  file?: Archive,
+) {
+  const page = document.body.dataset.page ?? 'front'
+  if (profile.options.volume && navigator.userActivation?.isActive) unlockAudio()
+  delete document.body.dataset.failure
+  delete document.body.dataset.ready
+  button('failedMenu').hidden = true
+  load.hidden = false
+  button('retry').hidden = true
+  element('loadStatus').textContent = tr('准备战场 · {0}', mapTitle(entry))
+  progress.value = 1
+  try {
+    const get = async (key: string) => {
+      const response = await fetchLocal('/battle/' + key + '?' + params)
+      progress.value++
+      return response
+    }
+    const [recipe, terrain, actors] = await Promise.all([
+      fetchLocal('/battle/start?recipe=1&' + params).then((r) => {
+        progress.value++
+        return r.json() as Promise<Recipe>
+      }),
+      get('ground').then((r) => r.arrayBuffer()),
+      get('art').then((r) => r.arrayBuffer()),
+    ])
+    const result = buildWorld(recipe, entry, battleSettings(params), { list: catalog, plan })
+    if (review !== undefined) colors = [...teamColors]
+    const lighting = review === undefined ? result.landscape.lighting : undefined
+    const game = new Client(
+      entry,
+      { ...result, unitNames: media.catalog.unitNames?.[media.yr ? 'yr' : 'ra2'] },
+      new Textures(terrain, colors, lighting),
+      new Textures(actors, colors, lighting),
+      seed,
+      auto,
+      file ? { file } : strategies ? { strategies } : {},
+    )
+    document.body.dataset.mapHash = entry.hash
+    document.body.dataset.page = 'battle'
+    if (review !== undefined) {
+      soundtrack.apply(media, { ...profile.options, music: 0 }, false)
+      const { openReview } = await import('./review.js')
+      await openReview(game, media, review, profile.options.volume)
+      progress.value = 5
+      load.hidden = true
+      document.body.dataset.ready = 'yes'
+      return
+    }
+    active?.controls.close()
+    active?.scene.close()
+    active?.game.close()
+    active?.mixer.reset()
+    active?.game.sprites.clear()
+    active?.game.ground.clear()
+    stopPreview()
+    applyOptions(game)
+    const speed = params.get('initialSpeed')
+    if (speed && /^[1-5]$/.test(speed)) select('speed').value = speed
+    soundtrack.apply(media, profile.options, false)
+    media.notice('battleAlert', [...new Set([...game.ground.warnings, ...game.sprites.warnings])])
+    if (media.warnings.length) game.warnings.push('资源缺失，请查看战场上方的资源警告。')
+    element('notifications').replaceChildren()
+    button('pause').disabled = false
+    element('transport').hidden = !game.match.replay
+    element('playbackError').hidden = true
+    const panel = new Panel(game, (clip, done) => {
+        if (clip && !game.quiet) void preview(media, profile.options.volume || 60, clip, done)
+        else stopPreview()
+      }),
+      scene = new Scene(game, SpriteLayer.from(query.get('renderer'))),
+      controls = new Controls(game, scene, panel)
+    const mixer = new Mixer(game, media, scene.land, () => profile.options.volume || 60)
+    game.sound = mixer.play
+    scene.onLoops = (sources) => mixer.loops(sources)
+    if (game.camera) {
+      scene.land.center = { x: game.camera.x, y: game.camera.y }
+      scene.land.zoom = game.camera.zoom
+      scene.land.bound()
+    }
+    const playback = bindPlayback(
+      game,
+      panel,
+      scene,
+      () => {
+        mixer.reset()
+        timeline.reset()
+        previous = performance.now()
+        scene.drag = undefined
+        scene.pointer = undefined
+        element('notifications').replaceChildren()
+      },
+      () => report(game),
+    )
+    const launch = describe(entry, plan.enabled, params, colors)
+    active = { game, panel, scene, controls, media, mixer, launch, playback }
+    select('seat').onchange = () => {
+      game.switchTo(Number(select('seat').value))
+      mixer.reset()
+      scene.land.focus(game.home)
+      panel.sync()
+      scene.draw()
+    }
+    button('help').onclick = () => {
+      const field = element<HTMLTextAreaElement>('matchNotes')
+      field.value = matchNotes(game, scene, { params, seed, auto })
+      field.onclick = () => field.select()
+      element<HTMLDetailsElement>('infoBox').open = false
+      const manual = element<HTMLDialogElement>('manual')
+      manual.showModal()
+      manual.scrollTop = 0
+    }
+    button('sound').onclick = () => {
+      game.quiet = !game.quiet
+      if (game.quiet) mixer.reset()
+      else game.sound('select')
+      panel.sync()
+    }
+    reported = false
+    timeline.reset()
+    progress.value = 5
+    load.hidden = true
+    if (file)
+      say(
+        tr(
+          '{0} · 空格继续{1}',
+          game.match.replay ? tr('录像已载入') : tr('进度已恢复'),
+          game.match.presentationChanged ? tr(' · 表现资源有变化') : '',
+        ),
+      )
+    else if (game.auto) say(tr('已启用电脑托管 · B 切换手动'))
+    else say(tr('基地车已选中 · 按 D 展开基地'))
+    panel.sync()
+    scene.draw()
+    previous = performance.now()
+    document.body.dataset.ready = 'yes'
+    return active
+  } catch (error) {
+    if (file) {
+      document.body.dataset.page = page
+      if (active) document.body.dataset.ready = 'yes'
+      load.hidden = true
+      previous = performance.now()
+      throw error
+    }
+    failure(error)
+    return undefined
+  }
+}
+export function report(game: Client) {
+  const winner = game.view.info.outcome?.winner
+  const box = element('result')
+  box.replaceChildren()
+  const h = document.createElement('h2')
+  const victors = game.view.info.outcome?.winners
+  h.textContent = victors
+    ? tr('第 {0} 队获胜 · 玩家 {1}', game.rules.map.match!.teams[victors[0]!], victors.join(tr('、')))
+    : winner
+      ? tr('玩家 {0} · {1} 获胜', winner, countryName(game.rules.map.match!.countries[winner]!))
+      : tr('平局')
+  const summary = document.createElement('div')
+  summary.className = 'outcome'
+  summary.append(h, mapTitle(game.entry) + ' · ' + clock(game.time, game.rules.tickRate))
+  const table = document.createElement('table')
+  const head = table.createTHead().insertRow()
+  for (const name of [tr('玩家'), tr('队伍'), tr('生产'), tr('采矿收入'), tr('额外收入'), tr('击毁')]) {
+    const col = document.createElement('th')
+    col.textContent = name
+    head.append(col)
+  }
+  const body = table.createTBody()
+  for (const info of game.match.results()) {
+    const b = info.economy!,
+      player = info.player
+    const row = body.insertRow()
+    const won = victors?.includes(player) ?? winner === player
+    const team = game.rules.map.match!.teams[player]
+    const name = row.insertCell()
+    name.style.borderLeftColor = game.colors[player]!
+    name.textContent = player + ' · ' + countryName(b.country)
+    if (won) {
+      row.className = 'victor'
+      const mark = document.createElement('strong')
+      mark.textContent = tr('胜')
+      name.append(mark)
+    }
+    row.insertCell().textContent = team ? tr('{0} 队', String(team)) : tr('独立')
+    for (const value of [b.built, b.harvested, b.passiveIncome, b.killed])
+      row.insertCell().textContent = value.toLocaleString(language)
+  }
+  box.append(summary, table)
+  button('resultFilm').hidden = !!game.match.replay
+  element('autoResult').textContent = ''
+  element<HTMLDialogElement>('over').showModal()
+}
+export function frame(at: number) {
+  const elapsed = Math.min(Math.max(at - previous, 0), 180)
+  previous = at
+  if (
+    active &&
+    document.body.dataset.page === 'battle' &&
+    load.hidden &&
+    !document.querySelector('dialog[open]')
+  ) {
+    const { game, panel, scene, controls } = active
+    controls.scroll(elapsed)
+    const tick = game.time
+    if (!game.paused && !game.match.ended && !document.hidden) {
+      const rate = playbackRate(game.rules.tickRate, Number(select('speed').value))
+      timeline.advance(elapsed, rate, () => {
+        try {
+          game.advance()
+        } catch (error) {
+          if (!active?.playback) throw error
+          active.playback.fail(error)
+          return false
+        }
+        return !game.match.ended
+      })
+    }
+    if (game.time !== tick || game.tool !== 'select' || game.selected.size !== 0) panel.sync()
+    active.playback?.sync()
+    scene.draw(game.match.ended || game.paused ? 1 : timeline.fraction)
+    controls.cursor()
+    if (game.match.ended && game.match.replay && !game.paused) {
+      game.paused = true
+      panel.sync()
+    }
+    if (game.match.ended && !game.match.replay && !reported) {
+      reported = true
+      report(game)
+      void archive.write('replay', 'auto')
+    }
+  }
+  requestAnimationFrame(frame)
+}
+
+function recoverAudio() {
+  if (active && !active.game.quiet && document.body.dataset.page === 'battle') unlockAudio()
+}
+document.addEventListener('pointerdown', recoverAudio)
+document.addEventListener('keydown', recoverAudio)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    active?.mixer.reset()
+    stopPreview()
+  }
+})
+window.addEventListener('error', (e) => failure(e.error ?? e.message))
+window.addEventListener('unhandledrejection', (e) => failure(e.reason))
+function applyOptions(game: Client) {
+  const options = profile.options
+  select('speed').value = String(options.gameSpeed)
+  game.shroud = options.shroud
+  game.classicCursor = options.classicCursor
+  game.healthBars = options.healthBars
+  game.edgeScroll = options.edgeScroll
+  game.scrollSpeed = options.scrollSpeed
+  game.quiet = !options.volume
+}
+function front() {
+  load.hidden = true
+  document.body.dataset.page = 'front'
+  button('resume').hidden = !active
+  if (active) {
+    active.scene.drag = undefined
+    active.scene.pointer = undefined
+    active.game.cancel()
+  }
+  active?.mixer.reset()
+  stopPreview()
+  soundtrack.apply(menu, profile.options, true)
+}
+function resume() {
+  if (!active) return
+  document.body.dataset.page = 'battle'
+  active.scene.land.resize()
+  active.scene.draw()
+  active.panel.sync()
+  active.scene.canvas.focus()
+  previous = performance.now()
+  soundtrack.apply(active.media, profile.options, false)
+}
+export async function boot() {
+  let pending: ReturnType<typeof start> | undefined
+  const launch = (setup: Setup) => (pending = start(setup))
+  const data = (await (await fetchLocal('/battle/manifest')).json()) as BattleCatalog
+  const saved = readProfile(data)
+  profile = saved.profile
+  const requested = query.get('lang')
+  if (isLanguage(requested)) profile.options.language = requested
+  setLanguage(profile.options.language)
+  const translatePage = bindMarkup(document)
+  const maps = data.available ? ((await (await fetchLocal('/battle/maps')).json()) as Entry[]) : []
+  function refresh(warning = '') {
+    menu = new Media(data, profile.plan)
+    menu.skin()
+    menu.notice('mediaAlert')
+    const ready = maps.length && !button('skirmish').disabled
+    button('skirmish').disabled = button('openReview').disabled = !ready
+    element('frontStatus').textContent =
+      warning ||
+      (!data.available
+        ? tr('未载入游戏数据')
+        : !maps.length
+          ? tr('没有可用地图')
+          : !ready
+            ? tr('请在设置中启用原版国家与单位 MOD')
+            : tr(
+                '{0} 个 MOD 已启用\n{1} 张地图',
+                profile.plan.enabled.length,
+                maps.filter((m) => mapEnabled(m, profile.plan)).length.toLocaleString(language),
+              ))
+  }
+  archive = new LibraryPanel(
+    () => (active ? { game: active.game, launch: active.launch, land: active.scene.land } : undefined),
+    async (file) => {
+      const catalog = available(data, profile)
+      const { plan, entry, params } = resolveRecord(file, maps, catalog)
+      const media = new Media(data, plan)
+      params.set('mods', media.ids.join(','))
+      const colors = file.launch.colors.length
+        ? [...file.launch.colors]
+        : teamColors.slice(0, file.bots.length + 1)
+      pending = start(
+        { entry, plan, catalog, params, colors, media, auto: file.auto, seed: file.seed },
+        undefined,
+        file,
+      )
+      await pending
+    },
+  )
+  refresh(saved.warning)
+  bindImports()
+  const prefs = new Settings(data, soundtrack, (next, warning) => {
+    const originalSpeed = profile.options.gameSpeed
+    const currentSpeed = select('speed').value
+    const changed = profile.options.language !== next.options.language
+    profile = next
+    if (changed) {
+      translatePage()
+      element('notifications').replaceChildren()
+      if (query.has('lang')) {
+        const url = new URL(location.href)
+        url.searchParams.delete('lang')
+        history.replaceState(history.state, '', url)
+      }
+    }
+    refresh(warning)
+    lobby?.configure(profile)
+    if (active) {
+      active.mixer.reset()
+      applyOptions(active.game)
+      if (originalSpeed === profile.options.gameSpeed) select('speed').value = currentSpeed
+      if (changed) {
+        active.panel.localize()
+        active.playback?.sync()
+        active.media.notice('battleAlert', [
+          ...new Set([...active.game.ground.warnings, ...active.game.sprites.warnings]),
+        ])
+      }
+      active.panel.sync()
+      active.controls.cursor()
+    }
+    const inGame = active && document.body.dataset.page === 'battle'
+    soundtrack.apply(inGame ? active!.media : menu, profile.options, !inGame)
+    if (lobby?.dialog.open && warning) element('error').textContent = warning
+  })
+  if (maps.length) lobby = new Lobby(maps, data, profile, query, launch)
+  for (const b of document.querySelectorAll<HTMLButtonElement>('dialog [data-close]'))
+    b.onclick = () => b.closest('dialog')!.close()
+  button('openReview').onclick = () => {
+    const params = new URLSearchParams({ review: 'htnk', action: 'attack', lang: language })
+    if (select('list').value) params.set('map', select('list').value)
+    window.open('/battle?' + params, '_blank', 'noopener')
+  }
+  button('preferences').onclick = () => prefs.open(profile)
+  button('lobbySettings').onclick = () => prefs.open(lobby?.configuration ?? profile)
+  button('skirmish').onclick = button('config').onclick = () => lobby?.open()
+  button('again').onclick = () => {
+    element<HTMLDialogElement>('over').close()
+    lobby?.open()
+  }
+  button('menu').onclick = button('failedMenu').onclick = front
+  button('resume').onclick = resume
+  button('retry').onclick = () => {
+    front()
+    lobby?.open()
+  }
+  front()
+  document.body.dataset.started = 'yes'
+  if (query.has('show')) {
+    const sheet = query.get('show')
+    if (sheet === 'lobby') lobby?.open()
+    if (sheet === 'imports' || sheet === 'basic' || sheet === 'manage' || sheet === 'shortcuts')
+      prefs.open(profile, sheet)
+    if (sheet === 'resources') menu.details()
+    if (sheet === 'files' || sheet === 'replays') archive.open(sheet === 'files' ? 'save' : 'replay')
+  }
+  return {
+    data,
+    lobby,
+    launch,
+    review: (setup: Setup, unit: string) => start(setup, unit),
+    get pending() {
+      return pending
+    },
+    get current() {
+      return active
+    },
+  }
+}

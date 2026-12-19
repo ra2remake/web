@@ -1,0 +1,720 @@
+import { mapTitle, warningText } from './captions.js'
+import { tr, language, localTable } from '@ra2remake/view/mods/language.js'
+import { announce } from './feedback.js'
+import { research, type Narrate } from './research.js'
+import { lanes, building, unitLane, startsVeteran } from '@ra2remake/engine/modules/tactics/api.js'
+import type { Lane, Row } from '@ra2remake/engine/modules/tactics/api.js'
+import { Client, button, clock, element, countryName, powers, select } from './client.js'
+const groups: Lane[][] = [
+  ['structure'],
+  ['defense'],
+  ['infantry'],
+  ['vehicle', 'aircraft'],
+  ['naval'],
+  [],
+]
+const captions = localTable(() => [
+  tr('建筑'),
+  tr('防御'),
+  tr('步兵'),
+  tr('载具'),
+  tr('海军'),
+  tr('武器'),
+])
+const angle = (n: number) => Math.round(n * 360)
+const number = (value: number) => value.toLocaleString(language)
+function make(text: string, click: () => void, parent: HTMLElement) {
+  const button = document.createElement('button')
+  button.textContent = text
+  button.onclick = click
+  parent.append(button)
+  return button
+}
+function content(node: Element, text: string) {
+  if (node.textContent !== text) node.textContent = text
+}
+function update(id: string, text: string) {
+  content(element(id), text)
+}
+function attribute(node: Element, name: string, value: string) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value)
+}
+export class Panel {
+  private menu = ''
+  private publicState = ''
+  private lastChoice = ''
+  private previousRows: readonly Row[] = []
+  private jobs = ''
+  private tabs: HTMLButtonElement[] = []
+  private icons = new Map<string, HTMLButtonElement>()
+  constructor(
+    readonly game: Client,
+    narrate: Narrate,
+  ) {
+    research(
+      game,
+      (id, lane) => {
+        game.tab = groups.findIndex((group) => group.includes(lane))
+        game.product(id)
+        this.sync()
+      },
+      narrate,
+    )
+    this.localize()
+    this.sync()
+  }
+  localize() {
+    const game = this.game
+    this.lastSeat = this.authority = this.menu = this.publicState = this.lastChoice = this.jobs = ''
+    this.icons.clear()
+    const tabs = element('tabs')
+    tabs.replaceChildren()
+    this.tabs = captions.map((text, n) =>
+      make(
+        text,
+        () => {
+          this.selectTab(n)
+          this.sync()
+        },
+        tabs,
+      ),
+    )
+    this.tabs.forEach((b, i) => {
+      const note = document.createElement('kbd')
+      note.textContent = 'QWERTY'[i]!
+      b.title = captions[i] + ' · ' + note.textContent
+      b.append(note)
+    })
+    select('seat').replaceChildren(
+      ...game.rules.map.players.map(
+        (p) =>
+          new Option(
+            tr(
+              '玩家 {0}{1} · {2}',
+              p,
+              game.rules.map.match!.teams[p] ? tr(' ({0}队)', game.rules.map.match!.teams[p]) : '',
+              countryName(game.rules.map.match!.countries[p]!),
+            ),
+            String(p),
+          ),
+      ),
+    )
+    update('mapTitle', mapTitle(game.entry))
+    element('mapTitle').title = mapTitle(game.entry)
+    const layers = game.data.packs
+      .filter((p) => !p.viewOnly)
+      .map((p) => p.id)
+      .join(' → ')
+    update(
+      'note',
+      layers +
+        ' · ' +
+        (game.warnings.length
+          ? tr('导入记录 · {0}', game.warnings.slice(0, 8).map(warningText).join(' / '))
+          : tr('本局来自本地资源包，地图与图像已载入。')),
+    )
+    element('superClocks').replaceChildren()
+  }
+  selectTab(n: number) {
+    const g = this.game
+    g.tab = n
+    if (g.tool === 'place' || (g.tool === 'special' && n !== 5)) g.cancel()
+    // Only a completed construction job can enter placement. Switching
+    // tabs must never enqueue, resume or cancel anything.
+    for (const lane of groups[n]!) {
+      if (lane !== 'structure' && lane !== 'defense') continue
+      const job = g.budget.queues[lane][0]
+      if (job && !job.paused && !job.stuck && job.work >= g.catalog[job.type]!.time * 1000)
+        g.product(job.type)
+    }
+  }
+  private lastSeat = ''
+  private authority = ''
+  sync() {
+    const g = this.game,
+      h = g.budget
+    const seat = String(g.player)
+    if (this.lastSeat !== seat) {
+      this.lastSeat = seat
+      document.documentElement.style.setProperty('--accent', g.colors[g.player]!)
+      select('seat').value = seat
+      update('side', countryName(h.country))
+    }
+    const authority = [g.observer, g.match.ended, g.auto].join('/')
+    if (this.authority !== authority) {
+      this.authority = authority
+      button('bot').disabled = g.observer || g.match.ended
+      button('bot').title = g.observer ? tr('其他位置只能由 BOT 控制') : tr('B 切换一号位托管')
+      for (const id of ['sell', 'repair']) button(id).disabled = g.auto || g.match.ended
+      for (const id of ['commands', 'catalog', 'jobs'])
+        element(id)?.toggleAttribute('inert', g.auto || g.match.ended)
+    }
+    update('credits', number(h.credits))
+    update('clock', clock(g.time, g.rules.tickRate))
+    update('power', h.demand + ' / ' + h.supply)
+    const max = Math.max(h.demand, h.supply, 100) * 1.17
+    element('supply').style.width = (100 * h.supply) / max + '%'
+    element('demand').style.left = (100 * h.demand) / max + '%'
+    element('supply').closest('.energy')?.classList.toggle('low', h.low)
+    update(
+      'status',
+      g.match.replay
+        ? tr('录像视角')
+        : h.eliminated
+          ? tr('已淘汰')
+          : g.observer
+            ? tr('BOT 视角')
+            : h.low
+              ? tr('电力不足')
+              : g.auto
+                ? tr('电脑托管')
+                : tr('手动指挥'),
+    )
+    update(
+      'harvest',
+      h.passiveIncome
+        ? tr('收入 {0}', number(h.harvested + h.passiveIncome))
+        : tr('采集 {0}', number(h.harvested)),
+    )
+    update('kills', tr('击毁 {0}', h.killed))
+    update('radarText', h.low ? tr('电力不足') : tr('雷达未连接'))
+    element('standby').hidden = h.radar
+    for (const id of ['sell', 'repair']) button(id).classList.toggle('active', g.tool === id)
+    update(
+      'pause',
+      g.match.ended ? (g.match.replay ? tr('重播') : tr('战报')) : g.paused ? tr('继续') : tr('暂停'),
+    )
+    button('pause').title = g.match.ended
+      ? g.match.replay
+        ? tr('从头播放，空格')
+        : tr('查看战斗报告，空格')
+      : tr('暂停或继续，空格')
+    element('paused').hidden = !!g.match.replay || !g.paused || g.match.ended
+    for (const [key, enabled] of [
+      ['bot', g.auto],
+      ['follow', g.follow],
+      ['fog', g.shroud],
+      ['pause', g.paused],
+      ['sound', !g.quiet],
+    ] as const)
+      button(key).classList.toggle('active', enabled)
+    update('sound', g.quiet ? tr('静音') : tr('音效'))
+    update('fog', g.shroud ? tr('遮罩') : tr('地形'))
+    this.countdown()
+    this.catalog()
+    this.progress()
+    this.selected()
+  }
+  private countdown() {
+    const g = this.game
+    const rows = g.broadcasts
+    const face = rows.map((r) => {
+      const { charge, paused } = r.combat!.recharge!,
+        d = g.catalog[r.type]!
+      const left = d.charge - charge
+      const time = clock(left, g.rules.tickRate, true)
+      const state = r.combat?.construction
+        ? tr('施工中')
+        : paused
+          ? tr('暂停 {0}', time)
+          : left
+            ? time
+            : tr('就绪')
+      const who = r.owner === g.player ? tr('我方') : tr('{0}号', r.owner)
+      return {
+        text: who + ' · ' + powers[d.special] + '  ' + state,
+        owner: r.owner,
+        value: Math.floor((100 * charge) / Math.max(1, d.charge)),
+        ready: left <= 0 && !paused,
+      }
+    })
+    for (const { owner, until } of g.budget.outages ?? [])
+      face.push({
+        owner,
+        text: tr(
+          '{0} · 停电 {1}',
+          owner === g.player ? tr('我方') : tr('{0}号', owner),
+          clock(until - g.time, g.rules.tickRate, true),
+        ),
+        value: 0,
+        ready: false,
+      })
+    const key = face.map((r) => [r.text, r.owner, r.value].join('/')).join('|')
+    if (key === this.publicState) return
+    this.publicState = key
+    const hud = element('superClocks')
+    hud.replaceChildren(
+      ...face.map((r) => {
+        const node = document.createElement('div')
+        node.textContent = r.text
+        node.style.setProperty('--team', g.colors[r.owner]!)
+        node.style.setProperty('--progress', r.value + '%')
+        node.classList.toggle('ready', r.ready)
+        return node
+      }),
+    )
+  }
+  private tooltip(id: string) {
+    const g = this.game,
+      d = g.catalog[id]!,
+      u = g.rules.units[id]!
+    const extra: string[] = []
+    if (d.power) extra.push(tr('电力 {0}{1}', d.power > 0 ? '+' : '', d.power))
+    if (startsVeteran(g.budget, d)) extra.push(tr('★ 渗透奖励 · 以老兵出厂'))
+    if (d.storage) extra.push(tr('载量 {0}', d.storage))
+    if (d.special) extra.push(this.abilityName(id))
+    if (u.weapons.length)
+      extra.push(tr('射程 {0}', (g.rules.weapons[u.weapons[0]!]!.range / 25600).toFixed(1)))
+    return [
+      g.label(id) + '   $' + number(g.budget.prices[id] ?? u.cost),
+      tr('耐久 {0}   生产 {1} 秒', u.hp, (d.time / g.rules.tickRate).toFixed(1)),
+      extra.join('   '),
+      g.budget.locked[id] === 'NO_PAD'
+        ? tr('停机位已满')
+        : g.budget.locked[id] === 'BUILD_LIMIT'
+          ? tr('已达建造上限')
+          : tr('左键生产或放置 · 右键暂停或取消'),
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
+  private catalog() {
+    const g = this.game,
+      h = g.budget
+    const list = groups[g.tab]!
+    const sources = g.launchers
+    const shields = sources.filter((r) => g.catalog[r.type]!.special === 'force')
+    const shield =
+      shields.find((r) => this.armable(r)) ??
+      shields.find((r) => !r.combat?.disabled && !r.combat?.construction) ??
+      shields[0]
+    const launchers = sources.filter((r) => g.catalog[r.type]!.special !== 'force' || r === shield)
+    if (g.tool === 'special' && !launchers.some((r) => r.id === g.launcher && this.armable(r))) g.cancel()
+    const armed = launchers.some((r) => g.catalog[r.type]!.special !== 'force' && this.armable(r))
+    this.tabs.forEach((b, n) => {
+      b.classList.toggle('active', n === g.tab)
+      b.classList.toggle(
+        'ready',
+        n === 5
+          ? armed
+          : groups[n]!.some((l) =>
+              h.queues[l].some((j) => !j.stuck && j.work >= g.catalog[j.type]!.time * 1000),
+            ),
+      )
+    })
+    if (g.tab === 5) {
+      this.weapons(launchers)
+      return
+    }
+    const limited = Object.keys(h.locked).filter(
+      (id) => h.locked[id] === 'BUILD_LIMIT' || h.locked[id] === 'NO_PAD',
+    )
+    const types = [
+      ...new Set([...h.available, ...limited, ...list.flatMap((l) => h.queues[l].map((j) => j.type))]),
+    ]
+      .filter((id) => list.includes(g.catalog[id]!.group as Lane))
+      .sort(
+        (a, b) =>
+          g.catalog[a]!.tech - g.catalog[b]!.tech ||
+          g.rules.units[a]!.cost - g.rules.units[b]!.cost ||
+          (a < b ? -1 : a > b ? 1 : 0),
+      )
+    const key = [
+      g.tab,
+      h.eliminated,
+      ...h.spyTech,
+      g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv')),
+      ...types,
+    ].join('|')
+    if (this.menu !== key) {
+      this.menu = key
+      this.icons.clear()
+      const grid = element('catalog')
+      grid.replaceChildren()
+      element('tip').hidden = true
+      for (const type of types) {
+        const item = make(
+          '',
+          () => {
+            g.product(type)
+            this.sync()
+          },
+          grid,
+        )
+        item.dataset.type = type
+        item.className = 'product'
+        item.setAttribute('aria-label', g.label(type))
+        item.oncontextmenu = (e) => {
+          e.preventDefault()
+          g.product(type, true)
+          this.sync()
+        }
+        item.onmousemove = (e) => {
+          const tip = element('tip')
+          tip.textContent = this.tooltip(type)
+          tip.hidden = false
+          tip.style.left = Math.max(8, grid.getBoundingClientRect().left - tip.offsetWidth - 15) + 'px'
+          tip.style.top = Math.max(6, Math.min(innerHeight - tip.offsetHeight - 6, e.clientY - 25)) + 'px'
+        }
+        item.onmouseleave = () => (element('tip').hidden = true)
+        const part = (cls: string, text = '') => {
+          const node = document.createElement('span')
+          node.className = cls
+          node.textContent = text
+          item.append(node)
+        }
+        const img = g.sprites.icon(type)
+        if (img) {
+          item.append(img)
+          item.classList.add('cameo')
+        } else part('fakeIcon', type.toUpperCase().slice(0, 7))
+        part('title', g.label(type))
+        part('veil')
+        part('count')
+        part('price', String(g.rules.units[type]!.cost))
+        if (startsVeteran(h, g.catalog[type]!)) part('veteran', '★')
+        this.icons.set(type, item)
+      }
+      if (!types.length) {
+        const info = document.createElement('div')
+        info.className = 'empty'
+        info.textContent = h.eliminated
+          ? tr('玩家已被淘汰')
+          : g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
+            ? tr('选择基地车，按 D 展开')
+            : [
+                tr('需要建造厂'),
+                tr('需要兵营'),
+                tr('需要兵营'),
+                tr('需要战车工厂或空指部'),
+                tr('需要船厂'),
+                tr('需要特殊武器建筑'),
+              ][g.tab]!
+        grid.append(info)
+      }
+    }
+    for (const [id, item] of this.icons) {
+      const d = g.catalog[id]!,
+        list = h.queues[d.group as Lane],
+        job = list.find((t) => t.type === id)
+      const label = g.label(id) + (startsVeteran(h, d) ? tr(' · 老兵') : '')
+      const atLimit = h.locked[id] === 'BUILD_LIMIT' || h.locked[id] === 'NO_PAD'
+      item.classList.toggle('limited', atLimit && !job)
+      attribute(item, 'aria-disabled', String(atLimit && !job))
+      attribute(
+        item,
+        'aria-label',
+        job?.paused
+          ? tr('{0} · 暂停', label)
+          : atLimit && !job
+            ? label + (h.locked[id] === 'NO_PAD' ? tr(' · 停机位已满') : tr(' · 已达建造上限'))
+            : label,
+      )
+      const price = String(job?.cost ?? h.prices[id] ?? g.rules.units[id]!.cost)
+      const priceTag = item.querySelector('.price')!
+      if (priceTag.textContent !== price) priceTag.textContent = price
+      const count = list.filter((t) => t.type === id).length,
+        done = job ? job.work / (d.time * 1000) : 0
+      const veil = item.querySelector<HTMLElement>('.veil')!
+      veil.style.background =
+        job && done < 1 ? 'conic-gradient(transparent ' + angle(done) + 'deg,#000a 0)' : ''
+      content(item.querySelector('.count')!, count > 0 ? String(count) : '')
+      item.classList.toggle('on-hold', !!job?.paused)
+      content(
+        item.querySelector('.title')!,
+        job?.paused
+          ? tr('暂停')
+          : job?.stuck
+            ? tr('等待中')
+            : done === 1
+              ? tr('就绪')
+              : language === 'en'
+                ? g.label(id).replace(/^(Allied|Soviet) /, '')
+                : g.label(id),
+      )
+      item.classList.toggle('ready', done === 1 && !job?.stuck)
+      item.classList.toggle('active', g.build === id)
+    }
+  }
+  private armable(r: Row) {
+    return (
+      !r.combat?.disabled &&
+      !r.combat?.construction &&
+      r.own!.status!.charge >= this.game.catalog[r.type]!.charge
+    )
+  }
+  private abilityName(type: string) {
+    const key = this.game.sprites.actor(type)?.abilityKey
+    return key === 'spyplanespecial'
+      ? tr('侦察机')
+      : key === 'psychicrevealspecial'
+        ? tr('心灵探测')
+        : powers[this.game.catalog[type]!.special]!
+  }
+  private arm(id: number) {
+    const g = this.game,
+      actor = g.view.rows.find((r) => r.id === id && r.own)
+    if (!actor || !this.armable(actor) || g.auto) return
+    g.cancel()
+    g.launcher = id
+    g.tool = 'special'
+    announce(g, 'selecttarget')
+    this.sync()
+  }
+  private weapons(launchers: Row[]) {
+    const g = this.game,
+      grid = element('catalog')
+    const key = ['weapons', g.player, ...launchers.map((r) => r.id)].join('|')
+    if (this.menu !== key) {
+      this.menu = key
+      this.icons.clear()
+      grid.replaceChildren()
+      element('tip').hidden = true
+      if (!launchers.length) {
+        const empty = document.createElement('div')
+        empty.className = 'empty'
+        empty.textContent = tr('建造或占领提供特殊武器的建筑后，可在这里选择目标')
+        grid.append(empty)
+      }
+      for (const { id, type } of launchers) {
+        const item = make('', () => this.arm(id), grid)
+        item.dataset.ability = g.catalog[type]!.special
+        item.dataset.launcher = String(id)
+        item.className = 'product'
+        const image = g.sprites.icon('ability:' + type) ?? g.sprites.icon(type)
+        if (image) item.append(image)
+        for (const name of ['title', 'veil', 'price']) {
+          const label = document.createElement('span')
+          label.className = name
+          item.append(label)
+        }
+        item.querySelector('.title')!.textContent = this.abilityName(type)
+        this.icons.set(String(id), item)
+      }
+    }
+    for (const r of launchers) {
+      const item = this.icons.get(String(r.id))!,
+        d = g.catalog[r.type]!,
+        ready = this.armable(r)
+      const left = Math.max(0, d.charge - r.own!.status!.charge)
+      const label = ready
+        ? tr('就绪')
+        : r.combat?.construction
+          ? tr('施工中')
+          : r.combat?.disabled
+            ? tr('暂停')
+            : clock(left, g.rules.tickRate, true)
+      item.classList.toggle('ready', ready)
+      item.classList.toggle('active', g.launcher === r.id)
+      item.disabled = !ready
+      const tip =
+        this.abilityName(r.type) + ' · ' + g.label(r.type) + ' (' + r.x + ', ' + r.y + ') · ' + label
+      if (item.title !== tip) {
+        item.title = tip
+        item.setAttribute('aria-label', tip)
+      }
+      const tag = item.querySelector('.price')!
+      if (tag.textContent !== label) tag.textContent = label
+      item.querySelector<HTMLElement>('.veil')!.style.background = left
+        ? 'conic-gradient(transparent ' + angle(1 - left / d.charge) + 'deg,#0006 0)'
+        : ''
+    }
+  }
+  private progress() {
+    const g = this.game,
+      h = g.budget,
+      box = element('jobs')
+    const entries: {
+      key: string
+      title: string
+      label: string
+      done: number
+      on: () => void
+      cancel?: () => void
+    }[] = []
+    for (const lane of lanes) {
+      const j = h.queues[lane][0]
+      if (!j) continue
+      const d = g.catalog[j.type]!,
+        done = j.work / (d.time * 1000)
+      entries.push({
+        key: lane + j.type,
+        title: g.label(j.type),
+        label: j.paused
+          ? tr('已暂停')
+          : j.offline
+            ? tr('等待恢复')
+            : j.stuck
+              ? done >= 1
+                ? tr('等待出厂')
+                : tr('等待资金')
+              : done < 1
+                ? Math.floor(100 * done) + '%'
+                : tr('就绪'),
+        done,
+        on: () => {
+          if (j.paused || (done >= 1 && building(d))) g.product(j.type)
+          else g.tab = groups.findIndex((l) => l.includes(lane))
+        },
+        cancel: () => g.product(j.type, true),
+      })
+    }
+    const key = entries.map((e) => e.key + e.label).join('|')
+    if (key === this.jobs) return
+    this.jobs = key
+    box.replaceChildren()
+    for (const e of entries) {
+      const item = make(e.title, e.on, box)
+      item.className = 'job'
+      item.classList.toggle('ready', e.done >= 1)
+      const i = document.createElement('i')
+      i.style.width = 100 * e.done + '%'
+      const label = document.createElement('span')
+      label.textContent = e.label
+      item.append(i, label)
+      item.oncontextmenu = (event) => {
+        event.preventDefault()
+        e.cancel?.()
+      }
+    }
+  }
+  private selected() {
+    const g = this.game,
+      rows = g.choices,
+      r = rows[0]
+    const hint: Partial<Record<typeof g.tool, string>> = {
+      repair: tr('点击己方建筑维修'),
+      sell: tr('点击己方建筑出售'),
+      place: tr('选择建造位置'),
+      advance: tr('选择攻击移动终点'),
+      rally: tr('指定集结点'),
+      move: tr('指定移动位置'),
+      enter: tr('选择目标建筑或载具'),
+      disguise: tr('选择要模仿的敌方步兵'),
+      harvest: tr('选择矿区'),
+      special: g.origin ? tr('指定传送目的地') : tr('选择技能目标'),
+    }
+    update(
+      'unitTitle',
+      g.tool === 'place'
+        ? g.label(g.build)
+        : !r
+          ? tr('等待命令')
+          : rows.length > 1
+            ? tr('选中 {0} 个单位', rows.length)
+            : g.label(r.type),
+    )
+    update(
+      'condition',
+      g.auto
+        ? g.observer
+          ? tr('仅供观察 · 无法下令')
+          : tr('按 B 切换手动指挥')
+        : (hint[g.tool] ??
+            (!r
+              ? tr('左键选择或下令 · 右键取消')
+              : rows.length > 1
+                ? tr('已编入临时小队')
+                : this.health(r))),
+    )
+    const sig = [g.tool, g.player, g.auto, language].join('|')
+    if (
+      sig === this.lastChoice &&
+      this.previousRows.length === rows.length &&
+      rows.every((row, i) => {
+        const prev = this.previousRows[i]!
+        return (
+          row === prev ||
+          (prev.id === row.id &&
+            prev.type === row.type &&
+            !!prev.own === !!row.own &&
+            prev.combat?.passengers === row.combat?.passengers &&
+            prev.own?.status?.primary === row.own?.status?.primary &&
+            prev.combat?.deployed === row.combat?.deployed)
+        )
+      })
+    )
+      return
+    this.previousRows = rows
+    this.lastChoice = sig
+    const portrait = element('portrait'),
+      actions = element('commands')
+    portrait.replaceChildren()
+    actions.replaceChildren()
+    const img = r ? g.sprites.icon(r.type) : undefined
+    if (img) portrait.append(img)
+    else {
+      const mark = document.createElement('span')
+      mark.textContent = r ? String(rows.length) : '＋'
+      portrait.append(mark)
+    }
+    function action(text: string, key: string, exec: () => void, active = false) {
+      const control = make(text, exec, actions),
+        note = document.createElement('kbd')
+      note.textContent = key
+      control.append(note)
+      control.classList.toggle('active', active)
+    }
+    if (g.tool !== 'select') action(tr('取消'), 'Esc', () => g.cancel())
+    else if (r?.own && !g.auto) {
+      const d = g.catalog[r.type]!,
+        mobile = g.owned.some((u) => !building(g.catalog[u.type]!))
+      const toggles = g.owned.filter(
+        (u) => g.deployment(u) !== undefined && (!g.tag(u.type, 'yard') || g.canPack(u)),
+      )
+      if (unitLane(d)) {
+        if (!r.own.status?.primary) action(tr('设为主要'), 'D', () => g.command('deploy'))
+      } else if (
+        r.combat?.passengers ||
+        toggles.length ||
+        g.owned.some((u) => g.catalog[u.type]!.alternate)
+      )
+        action(
+          r.combat?.passengers
+            ? tr('卸载')
+            : toggles.length && toggles.every((u) => g.deployment(u))
+              ? tr('收起')
+              : tr('部署'),
+          'D',
+          () => g.command('deploy'),
+        )
+      if (g.canPack(r)) action(tr('移动'), '', () => g.selectTool('move'))
+      if (mobile) {
+        action(tr('警戒'), 'G', () => g.command('guard'))
+        action(tr('移动'), '', () => g.selectTool('move'))
+        action(tr('进攻'), 'A', () => g.selectTool('advance'))
+        action(tr('停止'), 'S', () => g.command('stop'))
+      }
+      if (d.group === 'infantry') action(tr('进入'), 'I', () => g.selectTool('enter'))
+      if (g.owned.some((u) => g.tag(u.type, 'disguise')))
+        action(tr('伪装'), 'X', () => g.selectTool('disguise'))
+      if (g.canRally(r)) action(tr('集结'), 'P', () => g.selectTool('rally'))
+      if (d.worker || (g.tag(r.type, 'miner') && !g.tag(r.type, 'worker') && mobile)) {
+        action(tr('采矿'), 'N', () => g.command('harvest'))
+        action(tr('回仓'), 'U', () => g.command('return'))
+      }
+    }
+    actions.hidden = !actions.childNodes.length
+  }
+  private health(r: Row) {
+    const d = this.game.catalog[r.type]!,
+      s = r.own?.status
+    let detail = r.hp + ' / ' + r.maxHp
+    if (s) {
+      if (d.storage && this.game.tag(r.type, 'miner')) detail += tr('  ·  矿 {0}/{1}', s.cargo, d.storage)
+      else if (d.ammo) detail += tr('  ·  弹药 {0}', s.ammo)
+      else if (d.occupants) detail += tr('  ·  搭载 {0}', r.combat!.passengers)
+      else if (d.power) detail += tr('  ·  电力 {0}', d.power)
+      if (s.awaitingFunds) detail += tr('  等待维修资金')
+      else if (s.repairing) detail += tr('  维修中')
+      else if (s.repairSuppressed) detail += tr('  已停修')
+      else if (r.combat?.construction) detail += tr('  施工中')
+      else if (s.mission?.kind === 'escort') detail += tr('  跟随中')
+    }
+    if (!s && r.combat?.repairing) detail += tr('  维修中')
+    if (s?.primary) detail += tr('  主要')
+    if (s?.disguise) detail += tr('  伪装为 {0}', this.game.label(s.disguise.type))
+    if (r.combat?.camouflaged) detail += tr('  伪装中')
+    return detail
+  }
+}

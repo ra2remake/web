@@ -1,0 +1,124 @@
+<div class="rv-top">
+  <svg width="33" height="35" viewBox="0 0 36 38" fill="none" aria-hidden="true">
+    <path stroke="currentColor" stroke-width="2" d="M18 2 33 10V27L18 36 3 27V10Z" />
+    <path fill="currentColor" d="m18 9 12 7v4l-12-7-12 7v-4zm0 8 12 7-4 2-8-5-8 5-4-2z" />
+  </svg>
+  <strong>战场试映</strong>
+  <span id="rv-theater"></span>
+  <div class="rv-flex"></div>
+  <select id="rv-edition" aria-label="游戏版本">
+    <option value="0">红色警戒 2</option>
+    <option value="1">尤里的复仇</option>
+  </select>
+  <button id="rv-link">复制预览链接</button>
+  <a href="/battle">返回主菜单</a>
+</div>
+<div class="rv-grid">
+  <div class="rv-navigator">
+    <div class="rv-filter">
+      <select id="rv-group" aria-label="单位分类"></select>
+      <input
+        type="search"
+        id="rv-find"
+        placeholder="搜索单位名或编号"
+        aria-label="搜索单位名或编号"
+        autocomplete="off"
+      />
+    </div>
+    <div id="rv-units" role="group" aria-label="单位列表"></div>
+    <div id="rv-count" aria-live="polite"></div>
+  </div>
+  <div class="rv-middle">
+    <div class="rv-viewport">
+      <canvas id="rv-canvas" aria-label="动作预览"></canvas>
+      <div class="rv-info">
+        <div><strong id="rv-title"></strong><code id="rv-id"></code></div>
+        <div id="rv-stats"></div>
+      </div>
+      <div id="rv-hint" role="status"></div>
+      <div class="rv-axis" aria-hidden="true">
+        <svg width="62" height="41" viewBox="0 0 62 41" stroke="currentColor" fill="none">
+          <path d="m5 22 26-13 26 13-26 13zM31 3v36M2 22h58" />
+          <path id="rv-arrow" d="M31 21 25 16 31 8 37 16Z" stroke="none" fill="#ffd77b" />
+        </svg>
+      </div>
+      <select id="rv-status" aria-label="附加状态">
+        <option value="">正常状态</option>
+        <option value="shield">铁幕保护</option>
+        <option value="force">力场护盾</option>
+        <option value="controlled">精神控制</option>
+        <option value="berserk">陷入混乱</option>
+        <option value="erasing">超时空抹除</option>
+        <option value="lifted">磁力悬浮</option>
+        <option value="draining">飞碟吸取</option>
+        <option value="grapple">乌贼缠绕</option>
+        <option value="infestation">机器人寄生</option>
+      </select>
+      <div class="rv-zoom">
+        <select id="rv-zoom" aria-label="画面缩放">
+          <option value="0.7">70%</option>
+          <option value="1">100%</option>
+          <option value="1.4">140%</option>
+          <option value="2">200%</option>
+          <option value="3">300%</option>
+        </select>
+      </div>
+    </div>
+    <div class="rv-controls">
+      <div id="rv-actions" role="group" aria-label="动作"></div>
+      <div class="rv-row">
+        <label for="rv-facing">朝向</label>
+        <input id="rv-facing" type="range" min="0" max="31" value="20" />
+        <output for="rv-facing" id="rv-heading"></output>
+        <div id="rv-colors" role="group" aria-label="队伍色"></div>
+      </div>
+      <div class="rv-row">
+        <button id="rv-play" class="primary" title="空格键">暂停</button>
+        <button id="rv-prev" aria-label="上一逻辑帧" title="上一逻辑帧">◀</button>
+        <button id="rv-next" aria-label="下一逻辑帧" title="下一逻辑帧">▶</button>
+        <input id="rv-tick" type="range" min="0" step="0.05" value="0" aria-label="时间轴" />
+        <output for="rv-tick" id="rv-time"></output>
+        <select id="rv-speed" aria-label="播放速度">
+          <option value="1">1 倍速</option>
+          <option value="2">2 倍速</option>
+          <option value="3" selected>3 倍速</option>
+          <option value="4">4 倍速</option>
+          <option value="5">5 倍速</option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div class="rv-inspector">
+    <div class="rv-block">
+      <div class="rv-sub"><b>武器</b><span id="rv-kind"></span></div>
+      <select id="rv-weapon" aria-label="武器"></select>
+      <div id="rv-values"></div>
+      <p id="rv-weapon-note"></p>
+      <div class="rv-samples" id="rv-reports"></div>
+    </div>
+    <div class="rv-block">
+      <div class="rv-sub"><b>单位声音</b><span id="rv-total"></span></div>
+      <div class="rv-samples" id="rv-voices"></div>
+    </div>
+    <div class="rv-block">
+      <div class="rv-sub">
+        <b>指挥官播报</b>
+        <select id="rv-faction" aria-label="指挥官阵营">
+          <option value="allies">盟军</option>
+          <option value="soviet">苏军</option>
+          <option value="yuri">尤里</option>
+        </select>
+      </div>
+      <select id="rv-eva" aria-label="播报事件和单位讲解"></select>
+      <button id="rv-listen">试听播报或讲解</button>
+    </div>
+    <div class="rv-block rv-audio">
+      <p id="rv-current" role="status">点按声音按钮试听</p>
+      <div class="rv-row">
+        <label for="rv-volume">音量</label>
+        <input id="rv-volume" type="range" min="0" max="100" />
+        <button id="rv-stop">停止</button>
+      </div>
+    </div>
+  </div>
+</div>

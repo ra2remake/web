@@ -1,0 +1,787 @@
+import { tr } from '@ra2remake/view/mods/language.js'
+import { interaction } from './plans.js'
+import { reply, announce } from './feedback.js'
+import type { Response } from './feedback.js'
+import { allied, building, ring, canTarget, unitLane } from '@ra2remake/engine/modules/tactics/api.js'
+import type { Point, Row } from '@ra2remake/engine/modules/tactics/api.js'
+import { knownPassable } from '@ra2remake/engine/apps/briefing.js'
+import { button, element, say } from './client.js'
+import type { Client } from './client.js'
+import type { Scene } from './scene.js'
+import { boxDrag } from './land.js'
+import type { Panel } from './panel.js'
+
+// Some browsers expose a cancelable history traversal after a right drag.
+// Keep keyboard and toolbar navigation available outside that short gesture.
+function guardGestures(canvas: HTMLCanvasElement, signal: AbortSignal) {
+  const opts = { signal, capture: true }
+  const active = () => document.body.dataset.page === 'battle' && !document.querySelector('dialog[open]')
+  window.addEventListener(
+    'contextmenu',
+    (e) => {
+      if (active()) e.preventDefault()
+    },
+    opts,
+  )
+  for (const event of ['mousedown', 'mouseup', 'auxclick'] as const) {
+    window.addEventListener(
+      event,
+      (e: MouseEvent) => {
+        if (e.button >= 2 && active()) e.preventDefault()
+      },
+      opts,
+    )
+  }
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && active()) e.preventDefault()
+    },
+    { ...opts, passive: false },
+  )
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation
+  if (!navigation) return
+  let start: number | undefined,
+    guardUntil = 0
+  canvas.addEventListener(
+    'pointerdown',
+    (e) => {
+      start = e.button === 2 ? e.clientX : undefined
+    },
+    opts,
+  )
+  const track = (e: PointerEvent) => {
+    if (start !== undefined && Math.abs(e.clientX - start) >= 8) {
+      guardUntil = performance.now() + 400
+      e.preventDefault()
+    }
+    if (e.type !== 'pointermove') start = undefined
+  }
+  for (const event of ['pointermove', 'pointerup', 'pointercancel'] as const)
+    canvas.addEventListener(event, track, opts)
+  navigation.addEventListener(
+    'navigate',
+    (event) => {
+      if (
+        event.cancelable &&
+        'navigationType' in event &&
+        event.navigationType === 'traverse' &&
+        performance.now() < guardUntil &&
+        active()
+      )
+        event.preventDefault()
+    },
+    opts,
+  )
+}
+export class Controls {
+  private readonly abort = new AbortController()
+  private readonly keys = new Set<string>()
+  private panning = false
+  private pan: Point | undefined
+  private followAt = 0
+  private last = 0
+  private lastId = 0
+  private ctrl = false
+  private alt = false
+  private shift = false
+  private lastCursor = ''
+  private lastType = 0
+  constructor(
+    private readonly g: Client,
+    private readonly scene: Scene,
+    private readonly panel: Panel,
+  ) {
+    const { canvas, land } = scene
+    const opts = { signal: this.abort.signal }
+    const at = (e: MouseEvent) => {
+      const box = canvas.getBoundingClientRect()
+      return { x: e.clientX - box.left, y: e.clientY - box.top }
+    }
+    let scroll: { at: Point; drag: boolean } | undefined
+    guardGestures(canvas, opts.signal)
+    canvas.addEventListener(
+      'pointerdown',
+      (e) => {
+        canvas.focus()
+        e.preventDefault()
+        if (e.isTrusted) canvas.setPointerCapture(e.pointerId)
+        scene.pointer = at(e)
+        if (e.button === 1) {
+          this.pan = at(e)
+          return
+        }
+        if (e.button === 2) {
+          scene.drag = undefined
+          scroll = { at: at(e), drag: false }
+        } else if (e.button === 0) {
+          if (g.tool === 'select') scene.drag = at(e)
+          else
+            this.order(
+              at(e),
+              e.ctrlKey && !e.shiftKey,
+              e.ctrlKey && e.shiftKey ? 'advance' : undefined,
+              e.altKey,
+            )
+        }
+        this.cursor()
+        panel.sync()
+      },
+      opts,
+    )
+    canvas.addEventListener(
+      'pointermove',
+      (e) => {
+        const p = (scene.pointer = at(e))
+        if (scroll && (scroll.drag || boxDrag(p, scroll.at))) {
+          land.pan((2.25 * (p.x - scroll.at.x)) / land.zoom, (2.25 * (p.y - scroll.at.y)) / land.zoom)
+          scroll = { at: p, drag: true }
+          this.panning = true
+        }
+        if (this.pan) {
+          land.pan((this.pan.x - p.x) / land.zoom, (this.pan.y - p.y) / land.zoom)
+          this.pan = p
+        }
+        this.ctrl = e.ctrlKey
+        this.alt = e.altKey
+        this.shift = e.shiftKey
+        this.cursor()
+      },
+      opts,
+    )
+    canvas.addEventListener(
+      'pointerleave',
+      () => {
+        scene.pointer = undefined
+      },
+      opts,
+    )
+    canvas.addEventListener(
+      'pointercancel',
+      () => {
+        scene.drag = undefined
+        this.pan = undefined
+        scroll = undefined
+        this.panning = false
+        this.cursor()
+      },
+      opts,
+    )
+    canvas.addEventListener(
+      'pointerup',
+      (e) => {
+        if (e.button === 2 && scroll) {
+          if (!scroll.drag && !boxDrag(at(e), scroll.at)) {
+            if (g.tool === 'select') g.selected.clear()
+            g.cancel()
+            this.lastId = 0
+            this.cursor()
+            panel.sync()
+          }
+          scroll = undefined
+          this.panning = false
+          this.cursor()
+        }
+        if (e.button === 1) this.pan = undefined
+        if (e.button !== 0 || !scene.drag) return
+        const up = at(e),
+          from = scene.drag,
+          box = boxDrag(up, from)
+        scene.drag = undefined
+        const p = box ? up : from,
+          hit = scene.pick(p)
+        if (!box && (!e.shiftKey || e.ctrlKey)) {
+          const act = this.intent(p, e.ctrlKey, e.shiftKey, e.altKey)
+          if (act === 'deploy') {
+            g.command('deploy')
+            this.lastId = 0
+            panel.sync()
+            return
+          }
+          if (act !== 'select' && act !== 'arrow') {
+            if (act !== 'denied') this.order(p, e.ctrlKey && !e.shiftKey, act, e.altKey)
+            else
+              say(
+                g.owned.every((u) => u.combat?.phasing) ? tr('超时空传送冷却中') : tr('无法攻击该目标'),
+                true,
+              )
+            this.lastId = 0
+            panel.sync()
+            this.cursor()
+            return
+          }
+        }
+        if (!e.shiftKey) g.selected.clear()
+        if (box) for (const id of scene.box(from, p)) g.selected.add(id)
+        else if (hit) {
+          if (e.shiftKey && g.selected.has(hit.id)) g.selected.delete(hit.id)
+          else g.selected.add(hit.id)
+          if (hit.own && hit.id === this.lastId && performance.now() - this.last < 345) {
+            if (!building(g.catalog[hit.type]!)) {
+              for (const r of g.view.rows)
+                if (r.own && r.type === hit.type && land.inView(land.iso(r), 0)) g.selected.add(r.id)
+            }
+          }
+          this.lastId = hit.id
+          this.last = performance.now()
+        }
+        reply(g, 'select', hit?.own && !box ? [hit] : g.owned)
+        panel.sync()
+      },
+      opts,
+    )
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault()
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) land.scale(at(e), e.deltaY < 0 ? 0.125 : -0.125)
+      },
+      { ...opts, passive: false },
+    )
+    const radar = element('radar')
+    radar.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!g.budget.radar) return
+        if (e.button === 2) {
+          if (g.tool === 'select') g.selected.clear()
+          g.cancel()
+          panel.sync()
+          return
+        }
+        if (e.button === 0) land.radarFocus({ x: e.offsetX, y: e.offsetY })
+      },
+      opts,
+    )
+    radar.addEventListener(
+      'pointermove',
+      (e) => {
+        if (g.budget.radar && e.buttons === 1) land.radarFocus({ x: e.offsetX, y: e.offsetY })
+      },
+      opts,
+    )
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        this.ctrl = e.ctrlKey
+        this.alt = e.altKey
+        this.shift = e.shiftKey
+        if (
+          e.key === 'Alt' &&
+          document.body.dataset.page === 'battle' &&
+          !document.querySelector('dialog[open]')
+        )
+          e.preventDefault()
+        this.key(e)
+        this.cursor()
+      },
+      opts,
+    )
+    window.addEventListener(
+      'keyup',
+      (e) => {
+        this.ctrl = e.ctrlKey
+        this.alt = e.altKey
+        this.shift = e.shiftKey
+        if ((e.key.toLowerCase() === 'z' || e.code === 'KeyZ') && g.drafts.active) {
+          const skipped = g.drafts.finish(
+            document.body.dataset.page === 'battle' && !document.querySelector('dialog[open]')
+              ? g
+              : undefined,
+          )
+          if (skipped) say(tr('目标已不可见，跳过 {0} 步规划指令', skipped), true)
+          panel.sync()
+        }
+        this.keys.delete(e.key)
+        this.cursor()
+      },
+      opts,
+    )
+    window.addEventListener(
+      'blur',
+      () => {
+        this.keys.clear()
+        scroll = undefined
+        this.panning = false
+        if (g.drafts.active) {
+          g.drafts.finish()
+          say(tr('窗口失去焦点，未提交的规划已取消'))
+        }
+        this.ctrl = this.alt = this.shift = false
+        scene.pointer = undefined
+        scene.drag = undefined
+        this.pan = undefined
+      },
+      opts,
+    )
+    window.addEventListener(
+      'resize',
+      () => {
+        land.resize()
+        scene.draw()
+      },
+      opts,
+    )
+    button('repair').onclick = () => {
+      g.selectTool('repair')
+      panel.sync()
+    }
+    button('sell').onclick = () => {
+      g.selectTool('sell')
+      panel.sync()
+    }
+    button('home').onclick = () => this.home()
+    button('pause').onclick = () => {
+      if (g.match.ended) return element<HTMLDialogElement>('over').showModal()
+      g.paused = !g.paused
+      panel.sync()
+    }
+    button('bot').onclick = () => {
+      if (!g.match.takeOver(g.player, !g.auto)) return say(tr('其他位置由 BOT 控制'), true)
+      g.drafts.finish()
+      say(g.auto ? tr('电脑接管指挥') : tr('切换为手动指挥'))
+      g.cancel()
+      panel.sync()
+    }
+    button('follow').onclick = () => {
+      g.follow = !g.follow
+      this.followAt = 0
+      say(g.follow ? tr('自动定位当前视角内的交战') : tr('已关闭自动跟随'))
+      panel.sync()
+    }
+    button('fog').onclick = () => {
+      g.shroud = !g.shroud
+      panel.sync()
+      say(g.shroud ? tr('已启用地形遮罩') : tr('已显示地形，敌军仍受视野限制'))
+    }
+  }
+  private home() {
+    const g = this.g
+    const base = g.view.rows.find((r) => r.own && (g.tag(r.type, 'yard') || g.tag(r.type, 'mcv')))
+    this.scene.land.focus(base ?? g.home)
+    if (base) {
+      g.selected.clear()
+      g.selected.add(base.id)
+    }
+    this.panel.sync()
+  }
+  private key(e: KeyboardEvent) {
+    if (
+      document.querySelector('dialog[open]') ||
+      e.altKey ||
+      e.metaKey ||
+      !element('loading').hidden ||
+      document.body.dataset.page !== 'battle'
+    )
+      return
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      (e.target instanceof HTMLSelectElement && (e.key.startsWith('Arrow') || e.key === 'Enter'))
+    )
+      return
+    const key = e.key.toLowerCase(),
+      g = this.g
+    if (e.key.startsWith('Arrow')) {
+      this.keys.add(e.key)
+      e.preventDefault()
+      return
+    }
+    if (e.repeat) return
+    if (/^\d$/.test(key)) {
+      if (e.ctrlKey)
+        g.groups.set(
+          g.player + ':' + key,
+          g.owned.map((r) => r.id),
+        )
+      else {
+        const ids = g.groups.get(g.player + ':' + key) ?? []
+        if (!e.shiftKey) g.selected.clear()
+        for (const id of ids) if (g.row(id)?.own) g.selected.add(id)
+      }
+    } else {
+      if (e.ctrlKey) return
+      const handlers: Record<string, () => void> = {
+        ',': () => {
+          if (g.match.replay) button('stepBack').click()
+        },
+        '.': () => {
+          if (g.match.replay) button('stepNext').click()
+        },
+        q: () => this.panel.selectTab(0),
+        w: () => this.panel.selectTab(1),
+        e: () => this.panel.selectTab(2),
+        r: () => this.panel.selectTab(3),
+        t: () => this.panel.selectTab(4),
+        y: () => this.panel.selectTab(5),
+        z: () => g.drafts.start(g),
+        x: () => g.selectTool('disguise'),
+        d: () => g.command('deploy'),
+        a: () => g.selectTool('advance'),
+        g: () => g.command('guard'),
+        s: () => g.command('stop'),
+        i: () => g.selectTool('enter'),
+        p: () => g.selectTool('rally'),
+        u: () => g.command('return'),
+        n: () => g.command('harvest'),
+        v: () => {
+          const types = new Set(g.owned.map((row) => row.type))
+          const all = performance.now() - this.lastType < 450
+          this.lastType = performance.now()
+          for (const row of g.view.rows)
+            if (
+              row.own &&
+              types.has(row.type) &&
+              (all || this.scene.land.inView(this.scene.land.iso(row), 0))
+            )
+              g.selected.add(row.id)
+        },
+        k: () => g.selectTool('repair'),
+        l: () => g.selectTool('sell'),
+        j: () => {
+          if (g.lastBattle) this.scene.land.focus(g.lastBattle)
+          else say(tr('当前视角暂无交战'))
+        },
+        o: () => button('treeButton').click(),
+        c: () => button('follow').click(),
+        h: () => this.home(),
+        b: () => button('bot').click(),
+        m: () => button('sound').click(),
+        f: () => button('fog').click(),
+        ' ': () => button('pause').click(),
+        f1: () => button('help').click(),
+        escape: () => {
+          if (g.tool === 'select') g.selected.clear()
+          g.cancel()
+        },
+      }
+      if (!handlers[key]) return
+      handlers[key]()
+    }
+    if (key === 'v' || (/^\d$/.test(key) && !e.ctrlKey)) reply(g, 'select')
+    e.preventDefault()
+    this.panel.sync()
+  }
+  scroll(elapsed: number) {
+    let dx = Number(this.keys.has('ArrowRight')) - Number(this.keys.has('ArrowLeft'))
+    let dy = Number(this.keys.has('ArrowDown')) - Number(this.keys.has('ArrowUp'))
+    const { g, scene } = this
+    const pointer = scene.pointer
+    if (g.edgeScroll && pointer && !scene.drag && !this.pan && !this.panning) {
+      if (pointer.x < 6) dx = -1
+      if (pointer.x > scene.land.width - 6) dx = 1
+      if (pointer.y < 6) dy = -1
+      if (pointer.y > scene.land.height - 6) dy = 1
+    }
+    if (
+      g.follow &&
+      g.lastBattle &&
+      g.time >= this.followAt &&
+      !scene.drag &&
+      !this.pan &&
+      !this.panning &&
+      g.tool === 'select'
+    ) {
+      const p = scene.land.screen(scene.land.iso(g.lastBattle))
+      if (
+        Math.abs(p.x - scene.land.width / 2) > scene.land.width * 0.35 ||
+        Math.abs(p.y - scene.land.height / 2) > scene.land.height * 0.35
+      ) {
+        scene.land.focus(g.lastBattle)
+        this.followAt = g.time + 60
+      }
+    }
+    if (dx || dy)
+      this.scene.land.pan(
+        (dx * elapsed * 0.0085 * g.scrollSpeed) / this.scene.land.zoom,
+        (dy * elapsed * 0.0085 * g.scrollSpeed) / this.scene.land.zoom,
+      )
+  }
+  private enter(unit: Row, hit: Row) {
+    return interaction(this.g, unit, hit)
+  }
+  private disguiseTarget(hit: Row | undefined) {
+    const g = this.g
+    return (
+      !!hit &&
+      !!hit.owner &&
+      !allied(g.rules, g.player, hit.owner) &&
+      g.catalog[hit.type]!.group === 'infantry'
+    )
+  }
+  // One resolver drives both the mouse sprite and left-click dispatch.
+  private intent(p: Point, force: boolean, shift: boolean, alt: boolean): string {
+    const { g, scene } = this,
+      hit = scene.pick(p),
+      at = scene.land.pick(p)
+    if (g.auto || g.match.ended || (shift && !force)) return hit ? 'select' : 'arrow'
+    if (g.tool === 'special') return g.catalog[g.row(g.launcher)?.type ?? '']?.special || 'attack'
+    if (g.tool === 'repair')
+      return hit?.own && hit.hp < hit.maxHp && g.catalog[hit.type]?.repairable ? 'repair' : 'no-repair'
+    if (g.tool === 'sell') return hit?.own && g.catalog[hit.type]?.sellable ? 'sell' : 'no-sell'
+    if (g.tool === 'place') return 'arrow'
+    const units = g.owned
+    if (!units.length) return hit ? 'select' : 'arrow'
+    if (units.every((u) => u.combat?.phasing))
+      return hit && !force && !alt && g.tool === 'select' ? 'select' : 'denied'
+    if (force && shift) return 'advance'
+    const attackCursor = () =>
+      hit && units.some((u) => u.id !== hit.id && g.tag(u.type, 'saboteur') && canTarget(g.rules, u, hit))
+        ? 'dynamite'
+        : hit &&
+            building(g.catalog[hit.type]!) &&
+            !g.tag(hit.type, 'c4-proof') &&
+            units.some((u) => g.catalog[u.type]!.demolition && canTarget(g.rules, u, hit))
+          ? 'c4'
+          : 'attack'
+    if (force) return hit && !units.some((u) => canTarget(g.rules, u, hit)) ? 'denied' : attackCursor()
+    if (alt) return 'move'
+    if (g.tool === 'disguise') return this.disguiseTarget(hit) ? 'disguise' : 'no-enter'
+    if (g.tool === 'enter') return hit && units.some((u) => this.enter(u, hit)) ? 'enter' : 'no-enter'
+    if (g.tool === 'advance') return 'advance'
+    if (g.tool === 'move' || g.tool === 'rally') return 'move'
+    if (hit) {
+      const product = g.catalog[hit.type]!
+      if (
+        hit.own &&
+        units.length === 1 &&
+        units[0]!.id === hit.id &&
+        ((unitLane(product) && !hit.own.status?.primary) ||
+          (!building(product) && product.deploy) ||
+          product.alternate ||
+          g.tag(hit.type, 'deployable') ||
+          hit.combat?.passengers)
+      )
+        return 'deploy'
+      if (this.disguiseTarget(hit) && units.some((u) => g.tag(u.type, 'disguise'))) return 'disguise'
+      if (attackCursor() === 'dynamite') return 'dynamite'
+      for (const unit of units) {
+        const action = this.enter(unit, hit)
+        if (action === 'sabotage') return 'dynamite'
+        if (action === 'capture' || action === 'spy') return 'enter'
+        if (action === 'defuse') return 'defuse'
+        if (action === 'bridge' || action === 'repair') return 'repair-move'
+        if (action === 'repair-vehicle') return 'repair'
+        if (action) return 'enter'
+      }
+      if (
+        (hit.owner || g.tag(hit.type, 'repairhut')) &&
+        !allied(g.rules, g.player, hit.owner) &&
+        units.some((u) => canTarget(g.rules, u, hit))
+      )
+        return attackCursor()
+      return 'select'
+    }
+    const key = at.y * g.rules.map.width + at.x
+    if (
+      (!g.shroud || g.remembers(key) || g.sees(key)) &&
+      g.knownOre.has(key) &&
+      units.some((u) => g.catalog[u.type]?.worker || (g.tag(u.type, 'miner') && !g.tag(u.type, 'worker')))
+    )
+      return 'service'
+    if (units.some((u) => g.canRally(u) || g.canPack(u))) return 'move'
+    if (!units.some((u) => !building(g.catalog[u.type]!))) return 'arrow'
+    if (g.shroud && !g.remembers(key) && !g.sees(key)) return 'move'
+    return units.some((u) => knownPassable(g.rules, g.rules.units[u.type]!.movement, at, g.broken))
+      ? 'move'
+      : 'redirect'
+  }
+  cursor() {
+    const { g, scene } = this,
+      p = scene.pointer
+    const intent = this.panning ? 'pan' : p ? this.intent(p, this.ctrl, this.shift, this.alt) : 'arrow'
+    const key = intent === 'redirect' ? 'denied' : intent
+    const css = this.pan
+      ? 'grabbing'
+      : ((g.classicCursor
+          ? g.sprites.cursor(
+              key === 'repair-move'
+                ? 'service'
+                : key === 'disguise'
+                  ? 'enter'
+                  : key === 'service'
+                    ? 'attack'
+                    : key,
+              Math.floor(g.time / 2),
+            )
+          : undefined) ??
+        (key === 'arrow'
+          ? 'default'
+          : key === 'pan'
+            ? 'grabbing'
+            : key === 'select'
+              ? 'pointer'
+              : key === 'denied' || key.startsWith('no-')
+                ? 'not-allowed'
+                : 'crosshair'))
+    const cursor = key === 'service' ? 'attack' : key
+    if (scene.canvas.dataset.cursor !== cursor) scene.canvas.dataset.cursor = cursor
+    if (css !== this.lastCursor) {
+      scene.canvas.style.cursor = css
+      this.lastCursor = css
+    }
+  }
+  private order(p: Point, force = false, action?: string, alt = false) {
+    const { g, scene } = this,
+      hit = scene.pick(p),
+      at = scene.land.pick(p)
+    if (g.tool === 'place') {
+      const site = scene.site(at)
+      if (!site.valid) {
+        say(tr('需要靠近基地的平整空地'), true)
+        announce(g, 'cannotdeployhere')
+        return
+      }
+      g.send('build:place', { ...site.point, type: g.build })
+      g.cancel()
+      return
+    }
+    if (g.tool === 'repair' || g.tool === 'sell') {
+      if (hit?.own) {
+        if (g.tool === 'repair' && (!g.catalog[hit.type]!.repairable || hit.hp >= hit.maxHp)) return
+        g.send('order:' + g.tool, { entity: hit.id })
+      } else say(tr('请选择己方建筑'))
+      return
+    }
+    if (g.tool === 'special') {
+      const actor = g.row(g.launcher)
+      if (!actor) {
+        g.cancel()
+        return
+      }
+      if (g.catalog[actor.type]!.special === 'teleport' && !g.origin) {
+        g.origin = at
+        say(tr('选择传送目的地'))
+        return
+      }
+      g.send('order:special', {
+        entity: actor.id,
+        ...at,
+        ...(g.origin ? { fromX: g.origin.x, fromY: g.origin.y } : {}),
+      })
+      g.cancel()
+      return
+    }
+    const units = g.owned
+    if (!units.length) {
+      g.cancel()
+      return
+    }
+    const advancing = action === 'advance' || g.tool === 'advance'
+    const obstacle = force && !hit ? scene.obstacle(p, at) : undefined
+    const ore = action === 'service'
+    const positions = [at, ...ring(at), ...ring(at, 1, 1, 2), ...ring(at, 1, 1, 3), ...ring(at, 1, 1, 4)]
+    const reserved = new Set<Point>()
+    let hostile = false
+    let response: Response | undefined
+    const speakers: Row[] = []
+    function confirm(r: Row, action: Response) {
+      response ??= action
+      if (response === action) speakers.push(r)
+    }
+    for (const u of units) {
+      const entity = u.id,
+        d = g.catalog[u.type]!
+      if (u.combat?.phasing) continue
+      if (force) {
+        if (hit && !canTarget(g.rules, u, hit)) continue
+        confirm(u, 'attack')
+        if (hit && hit.id !== entity) g.send('order:attack', { entity, target: hit.id, force: true })
+        else if (!hit)
+          g.send('order:bombard', {
+            entity,
+            ...(obstacle ?? at),
+            ...(obstacle ? { obstacle: true } : {}),
+          })
+        hostile = true
+        continue
+      }
+      if (g.tool === 'disguise' || action === 'disguise') {
+        if (hit && this.disguiseTarget(hit) && g.tag(u.type, 'disguise')) {
+          confirm(u, 'special')
+          g.send('order:disguise', { entity, target: hit.id })
+        }
+        continue
+      }
+      if (g.canPack(u) && (action === 'move' || g.tool === 'move' || alt)) {
+        g.send('order:move', { entity, ...at })
+        continue
+      }
+      if (alt) {
+        if (building(d) || hit?.id === entity) continue
+        confirm(u, 'move')
+        if (hit) g.send('order:follow', { entity, target: hit.id })
+        else g.send('order:move', { entity, ...at })
+        continue
+      }
+      if (g.tool === 'rally' || (g.canRally(u) && action !== 'attack' && action !== 'c4')) {
+        if (!g.canRally(u)) continue
+        announce(g, 'newrallypointestablished')
+        g.send('order:rally', { entity, ...at })
+        continue
+      }
+      if (
+        action === 'enter' ||
+        action === 'repair' ||
+        action === 'repair-move' ||
+        action === 'defuse' ||
+        g.tool === 'enter'
+      ) {
+        const kind = hit && this.enter(u, hit)
+        if (hit && kind) {
+          confirm(
+            u,
+            kind === 'capture'
+              ? 'capture'
+              : kind === 'spy' || kind === 'repair' || kind === 'bridge'
+                ? 'special'
+                : 'enter',
+          )
+          g.send('order:enter', { entity, target: hit.id })
+        }
+        continue
+      }
+      if (
+        g.tool === 'select' &&
+        ore &&
+        (g.catalog[u.type]?.worker || (g.tag(u.type, 'miner') && !g.tag(u.type, 'worker')))
+      ) {
+        confirm(u, 'harvest')
+        g.send('order:harvest', { entity, ...at })
+        continue
+      }
+      if (
+        hit &&
+        (action === 'dynamite'
+          ? g.tag(u.type, 'saboteur') && u.id !== hit.id
+          : !allied(g.rules, g.player, hit.owner)) &&
+        !advancing &&
+        g.tool === 'select'
+      ) {
+        if (!canTarget(g.rules, u, hit)) continue
+        confirm(u, 'attack')
+        g.send('order:attack', { entity, target: hit.id })
+        hostile = true
+        continue
+      }
+      if (building(d)) continue
+      const movement = g.rules.units[u.type]!.movement
+      // Send the requested cell to the simulation for a reachability search.
+      // Only fan out formations when the actual destination is traversable.
+      const tile = !knownPassable(g.rules, movement, at, g.broken)
+        ? at
+        : (positions.find(
+            (point) => !reserved.has(point) && knownPassable(g.rules, movement, point, g.broken),
+          ) ?? at)
+      reserved.add(tile)
+      confirm(u, advancing && (!hit || canTarget(g.rules, u, hit)) ? 'attack' : 'move')
+      g.send(advancing ? 'order:advance' : 'order:move', { entity, ...tile })
+    }
+    scene.mark(obstacle ?? at, hostile ? '#ff6344' : '#98ff63')
+    if (response) reply(g, response, speakers, hit)
+    g.cancel()
+  }
+  close() {
+    this.abort.abort()
+  }
+}

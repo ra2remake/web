@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RTS Lab · 遭遇战</title>
+    <link rel="stylesheet" href="/battle.css" />
+    <link rel="stylesheet" href="/front.css" />
+    <link rel="stylesheet" href="/archive.css" />
+    <link rel="icon" href="data:," />
+    <script type="importmap">
+      { "imports": { "@ra2remake/engine/":"/modules/engine/","@ra2remake/mechanics/":"/modules/mechanics/","@ra2remake/ra2/":"/modules/ra2/","@ra2remake/yr-mechanics/":"/modules/yr-mechanics/","@ra2remake/yr/":"/modules/yr/","@ra2remake/bots/":"/modules/bots/","@ra2remake/game/":"/modules/game/","@ra2remake/view/":"/modules/view/", "@noble/hashes/crypto": "/vendor/crypto.js", "@noble/hashes/": "/vendor/" } }
+    </script>
+  </head>
+  <body data-page="front">
+    <div id="front" class="shell">
+      <div class="cabinet">
+        <div class="hero">
+          <div id="fallbackTitle"><small>RTS LAB</small>红色警戒 2</div>
+          <img id="cover" alt="" hidden />
+          <div class="rivets" aria-hidden="true"></div>
+        </div>
+        <nav aria-label="主菜单">
+          <div class="speaker"></div>
+          <div class="editionTitle">
+            <div id="series">红色警戒 2</div>
+            <strong id="editionName">尤里的复仇</strong>
+          </div>
+          <div class="vents" aria-hidden="true"></div>
+          <div class="menuButtons">
+            <button id="resume" class="launch" hidden>返回战场</button>
+            <button id="skirmish" class="launch" disabled>遭遇战</button>
+            <button id="library" class="launch">存档与录像</button>
+            <button id="preferences" class="launch" disabled>设置</button>
+          </div>
+          <div class="lamp"><i></i><i></i><i></i><i></i><i></i></div>
+          <div id="frontStatus" role="status">正在读取本地资源…</div>
+          <button id="mediaAlert" class="warning" hidden></button>
+          <div class="speaker"></div>
+        </nav>
+      </div>
+    </div>
+    <header>
+      <button id="menu" title="返回主菜单，暂停当前对局">菜单</button>
+      <button id="files" title="存档、读档与录像 F8">存档</button>
+      <button id="config" title="新建遭遇战">遭遇战</button>
+      <button id="treeButton" title="查看科技树与前置条件 O">科技树</button>
+      <button id="help" title="操作说明与本局信息 F1">指令</button>
+      <div class="divider"></div>
+      <b id="mapTitle">正在读取地图</b>
+      <span id="clock">00:00</span>
+      <div class="space"></div>
+      <select id="seat" aria-label="当前玩家"></select>
+      <button id="bot" title="切换一号位托管，B">托管</button>
+      <button id="follow" title="跟随交战 C，按 J 定位最近战斗">跟随</button>
+      <button id="fog" title="切换地形遮罩，F">地图</button>
+      <button id="sound" title="切换声音，M">静音</button>
+      <button id="pause" title="暂停或继续，空格">暂停</button>
+      <select id="speed" aria-label="游戏速度">
+        <option value="1">× 1</option>
+        <option value="2">× 2</option>
+        <option value="3" selected>× 3</option>
+        <option value="4">× 4</option>
+        <option value="5">× 5</option>
+      </select>
+      <div id="cash" aria-label="资金"><span>$</span><strong id="credits">0</strong></div>
+    </header>
+    <section id="transport" aria-label="录像控制" hidden>
+      <b>录像</b>
+      <button id="rewind" title="回到起点并暂停">起点</button>
+      <button id="stepBack" title="上一帧，逗号键">◀ 帧</button>
+      <button id="stepNext" title="下一帧，句号键">帧 ▶</button>
+      <input type="range" id="timeline" min="0" max="1" step="1" value="0" aria-label="跳转到录像帧" />
+      <output id="position" for="timeline"></output>
+      <button id="jump" title="跳到指定帧">跳转</button>
+      <button id="filmResult" hidden>战报</button>
+      <span id="playbackState" role="status"></span>
+    </section>
+    <div id="playbackError" role="alert" hidden></div>
+    <main>
+      <section id="screen">
+        <canvas id="field" tabindex="0" aria-label="战场"></canvas>
+        <div id="superClocks" aria-label="全场超级武器充能"></div>
+        <div id="notifications" role="status"></div>
+        <button id="battleAlert" class="warning" hidden></button>
+        <div id="planStatus" role="status" hidden></div>
+        <div id="paused" hidden>已暂停</div>
+        <div id="tip" hidden></div>
+        <footer>
+          <div id="portrait"><span></span></div>
+          <div id="detail">
+            <strong id="unitTitle">等待命令</strong>
+            <div id="condition"></div>
+          </div>
+          <div class="divider"></div>
+          <div id="commands"></div>
+        </footer>
+      </section>
+      <aside>
+        <div class="rail">
+          <span id="team"></span><span id="side">指挥部</span><span class="space"></span
+          ><span id="status">准备</span>
+        </div>
+        <div id="radarBox">
+          <canvas id="radar" width="420" height="314" aria-label="战场雷达"></canvas>
+          <div id="standby">
+            <svg viewBox="0 0 108 90" width="106" height="86" fill="currentColor" aria-hidden="true">
+              <path d="M54 4 68 32 104 21 91 36 69 43 54 74 39 43 17 36 4 21 40 32Z" />
+              <path
+                d="m15 41 21 6 4 8-18-6zm11 14 16 5 4 8-12-5zm67-14-21 6-4 8 18-6zM82 55l-16 5-4 8 12-5zM48 35l6-15 6 15-6 17Z"
+                fill-rule="evenodd"
+              />
+            </svg>
+            <small id="radarText">雷达未连接</small>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="repair" title="维修建筑，K">维修</button>
+          <button id="sell" title="出售建筑，L">出售</button>
+          <button id="home" title="返回基地，H">基地</button>
+        </div>
+        <div class="energy" title="用电量 / 供电量">
+          <svg viewBox="0 0 16 20" width="14" height="16" fill="currentColor">
+            <path d="M9 0 1 12h6L5 20l10-13H9L12 0Z" />
+          </svg>
+          <div class="bar">
+            <div id="supply"></div>
+            <i id="demand"></i>
+          </div>
+          <span id="power">0 / 0</span>
+        </div>
+        <div id="tabs"></div>
+        <div id="catalog"></div>
+        <div id="jobs"></div>
+        <div id="baseLine"><span id="harvest">采集 0</span><span id="kills">击毁 0</span></div>
+      </aside>
+    </main>
+    <dialog class="shell console" id="lobby" aria-labelledby="lobbyTitle">
+      <form id="newGame">
+        <div class="consoleTitle">
+          <h1 id="lobbyTitle">遭遇战</h1>
+          <span id="lobbyMods"></span>
+          <button type="button" id="lobbySettings">设置</button>
+          <button type="button" data-close aria-label="关闭遭遇战">×</button>
+        </div>
+        <div class="setupGrid">
+          <section class="roster">
+            <div class="ruleTop">
+              <h2>参战方</h2>
+              <label
+                >版本
+                <select id="edition">
+                  <option value="yr">尤里的复仇</option>
+                  <option value="ra2">红色警戒 2</option>
+                </select></label
+              >
+              <label
+                >人数
+                <select id="players"></select
+              ></label>
+            </div>
+            <div class="slotGrid columns">
+              <span></span><span>控制</span><span>国家</span><span>颜色</span><span>队伍</span
+              ><span>位置</span>
+            </div>
+            <div id="playersList"></div>
+            <div id="versus" hidden></div>
+            <div id="seatHelp" hidden>
+              <span>同队共享视野。选择已用的位置或颜色可交换。</span>
+              <button type="button" id="addSeat">＋ 添加 BOT</button>
+            </div>
+          </section>
+          <section class="mapSelect">
+            <h2>战场地图 <span id="mapCount"></span></h2>
+            <div id="previewBox">
+              <canvas id="preview" width="520" height="520" aria-label="地图预览与出生点"></canvas>
+              <div class="previewCaption">
+                <strong id="previewTitle"></strong><span id="previewLight"></span>
+              </div>
+              <small id="previewNote"></small>
+            </div>
+            <div class="mapFilter">
+              <select id="mode" aria-label="筛选并选择玩法">
+                <option value="">全部玩法</option>
+              </select>
+              <select id="mapMod" aria-label="地图所属 MOD">
+                <option value="">全部 MOD</option>
+              </select>
+              <select id="origin" aria-label="地图范围">
+                <option value="mix">原版资源包</option>
+                <option value="standard">标准地图</option>
+                <option value="custom">玩家地图</option>
+                <option value="all">全部地图</option>
+              </select>
+              <select id="mapPlayers" aria-label="地图人数">
+                <option value="">全部人数</option>
+              </select>
+              <input
+                id="search"
+                placeholder="搜索地图"
+                title="支持地图名称、地形、SHA-256 摘要和本局信息中的地图行"
+                type="search"
+                aria-label="搜索地图"
+              />
+            </div>
+            <select size="6" id="list" aria-label="选择地图" required></select>
+            <div class="pages" hidden id="pages">
+              <button type="button" id="prevMaps">上一页</button><span id="pageText"></span>
+              <button type="button" id="nextMaps">下一页</button>
+            </div>
+            <div id="summary"></div>
+            <div id="modeHint"></div>
+          </section>
+          <section class="rules">
+            <h2>游戏选项</h2>
+            <div class="numbers">
+              <label
+                >初始资金<input
+                  id="money"
+                  type="number"
+                  step="500"
+                  min="0"
+                  max="1000000"
+                  value="10000"
+                  required
+              /></label>
+              <label
+                >初始部队<input id="units" type="number" min="0" max="10" value="0" required
+              /></label>
+              <label
+                >科技等级<input id="tech" type="number" min="1" max="10" value="10" required
+              /></label>
+              <label
+                >随机种子<input id="seed" type="number" min="0" max="4294967295" value="42" required
+              /></label>
+            </div>
+            <div class="checks">
+              <label><input type="checkbox" id="solidBridges" />桥梁不可摧毁</label>
+              <label title="移除所有桥梁维修小屋"
+                ><input type="checkbox" id="noHuts" />桥梁不可维修</label
+              >
+              <label title="只允许靠近盟友的建造厂扩建"
+                ><input type="checkbox" id="allyBase" checked />允许盟友基地旁建设</label
+              >
+              <label
+                title="敌方建筑生命超过 40% 时削减最大生命的 40%，否则占领。可占领的中立建筑不受限制。地图和 MOD 也可强制开启。"
+                ><input type="checkbox" id="multiEngineer" />禁止工程师潜入</label
+              >
+              <label><input type="checkbox" id="yardStart" />建造厂开局</label>
+              <label><input type="checkbox" id="short" checked />快速游戏</label>
+              <label><input type="checkbox" id="crates" />补给箱</label>
+              <label><input type="checkbox" id="super" checked />超级武器</label>
+              <label title="部队离开后，视野外的敌军将重新隐藏"
+                ><input type="checkbox" id="fogOfWar" />战争迷雾</label
+              >
+              <label title="开局即揭示地形，开启战争迷雾时仍需侦察敌军"
+                ><input type="checkbox" id="explored" />地形已探索</label
+              >
+              <label title="选中建造厂，点击地面即可收起为基地车并前往目标位置"
+                ><input type="checkbox" id="redeploy" checked />基地重新部署</label
+              >
+              <label title="各方自动维修受损建筑，资金不足时暂停，资金恢复后继续"
+                ><input type="checkbox" id="autoRepair" checked />自动维修</label
+              ><label><input type="checkbox" id="alwaysRadar" />雷达常开</label>
+              <label><input type="checkbox" id="invincibleTech" />科技建筑无敌</label>
+              <label
+                >初始速度<select id="initialSpeed">
+                  <option value="1">1×</option>
+                  <option value="2">2×</option>
+                  <option value="3">3×</option>
+                  <option value="4">4×</option>
+                  <option value="5">5×</option>
+                </select></label
+              >
+            </div>
+          </section>
+        </div>
+        <div class="consoleEnd">
+          <span id="error" role="alert"></span>
+          <button type="button" data-close>返回</button>
+          <button type="submit" class="launch" id="begin">开始游戏</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="shell console" id="settings" aria-labelledby="optionsTitle">
+      <form id="optionsForm">
+        <div class="consoleTitle">
+          <h1 id="optionsTitle">设置</h1>
+          <button type="button" data-close aria-label="关闭设置">×</button>
+        </div>
+        <div id="settingTabs" aria-label="设置分类">
+          <button type="button" data-view="basic" aria-controls="basic">基本设置</button>
+          <button type="button" data-view="manage" aria-controls="manage">MOD 管理</button>
+          <button type="button" data-view="imports" aria-controls="imports">本地导入</button>
+          <button type="button" data-view="shortcuts" aria-controls="shortcuts">快捷键</button>
+        </div>
+        <div class="sheet" id="basic">
+          <section>
+            <h2>游戏与操作</h2>
+            <label
+              >界面语言<select id="language" translate="no">
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en">English</option>
+              </select></label
+            ><label>对局速度<select id="gameSpeed"></select></label>
+            <label
+              >地图滚动速度<input id="scrollSpeed" type="range" min="25" max="200" step="5" /><output
+                for="scrollSpeed"
+              ></output
+            ></label>
+            <label><input type="checkbox" id="edgeScroll" />鼠标移至战场边缘时滚动</label>
+            <label><input type="checkbox" id="healthBars" />常驻显示建筑和单位血条</label>
+            <label><input type="checkbox" id="classicCursor" />经典鼠标指针</label>
+            <label><input type="checkbox" id="shroud" />地形遮罩</label>
+            <small>仅控制本机地形显示。敌军可见性由遭遇战选项决定。</small>
+          </section>
+          <section>
+            <h2>声音与音乐</h2>
+            <label
+              >音效音量<input id="volume" type="range" min="0" max="100" /><output for="volume"></output
+            ></label>
+            <label
+              >音乐音量<input id="music" type="range" min="0" max="100" /><output for="music"></output
+            ></label>
+            <label>背景音乐<select id="track"></select></label>
+            <div class="soundCheck">
+              <button id="listen" type="button">试听音乐</button
+              ><button id="sample" type="button">试听音效</button>
+            </div>
+            <div class="soundCheck">
+              <button id="resourceInfo" type="button">查看本地资源</button>
+              <button
+                id="openReview"
+                type="button"
+                disabled
+                title="在新标签页按已应用的 MOD 逐帧查看动画、试听语音和音效"
+              >
+                战场试映 ↗
+              </button>
+            </div>
+          </section>
+        </div>
+        <div id="imports" class="sheet" hidden>
+          <section>
+            <h2>导入资源</h2>
+            <p>选择游戏安装目录，或直接选择 YR 文件夹。只读取指定的 MIX 和音乐文件，保留已有资源。</p>
+            <button type="button" id="importResources">导入资源</button>
+            <input type="file" id="resourceDirectory" webkitdirectory multiple hidden />
+          </section>
+          <section>
+            <h2>导入地图</h2>
+            <p>需要先导入资源。每次可选 512 张 MAP、MPR 或 YRM 地图。按内容去重，保存在本机用户地图库。</p>
+            <button type="button" id="importMaps">导入地图</button>
+            <input type="file" id="mapFiles" accept=".map,.yrm,.mpr" multiple hidden />
+          </section>
+          <small>所有文件仅发送到本机服务。导入后请刷新页面，未应用的设置会丢失。</small>
+          <progress id="importProgress" max="100" hidden></progress>
+          <div id="importStatus" role="status" aria-live="polite"></div>
+          <button type="button" id="importReload" hidden>刷新页面</button>
+        </div>
+        <div id="manage" class="sheet" hidden>
+          <div class="manageBar">
+            <span>从上到下依次加载，后面的修改最后生效。</span>
+            <label class="upload" tabindex="0"
+              >导入 JSON<input type="file" id="mods" accept=".json,application/json" multiple
+            /></label>
+          </div>
+          <div id="modList"></div>
+          <div id="modReport" role="status"></div>
+        </div>
+        <div id="shortcuts" class="sheet" hidden></div>
+        <div class="consoleEnd">
+          <button id="resetPrefs" type="button">恢复默认</button>
+          <span id="saveState" role="status"></span>
+          <button type="button" data-close>取消</button>
+          <button type="submit" id="apply" class="launch">应用</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="shell console" id="resources" aria-labelledby="filesTitle">
+      <div class="consoleTitle">
+        <h1 id="filesTitle">本地资源</h1>
+        <button data-close aria-label="关闭本地资源">×</button>
+      </div>
+      <div id="fileReport"></div>
+      <div class="consoleEnd"><button data-close class="launch">返回</button></div>
+    </dialog>
+    <dialog class="shell console" id="libraryBox" aria-labelledby="libraryTitle">
+      <div class="consoleTitle">
+        <h1 id="libraryTitle">存档与录像</h1>
+        <button data-close aria-label="关闭存档与录像">×</button>
+      </div>
+      <section class="archiveContent">
+        <div id="archiveCurrent">
+          <label
+            >当前战场<input
+              id="archiveName"
+              maxlength="48"
+              autocomplete="off"
+              placeholder="输入名称（可选）"
+          /></label>
+          <button id="makeSave" title="保存当前进度，包括排队中的命令和电脑记忆">保存进度</button>
+          <button id="makeFilm" title="保存截至当前帧的全部已提交指令">保存录像</button>
+        </div>
+        <div class="fileTabs">
+          <button id="showSaves" aria-pressed="true">游戏存档</button>
+          <button id="showFilms" aria-pressed="false">战斗录像</button>
+          <div class="space"></div>
+          <input id="filePicker" type="file" accept=".rtssave,.rtsreplay" hidden />
+          <button id="openFile">从文件打开…</button>
+        </div>
+        <div id="archiveList" aria-label="已保存的记录"></div>
+        <p id="archiveNotice" role="status"></p>
+        <small
+          >记录保存在当前浏览器的
+          <span id="archiveHost"></span>。更换地址、设备或清理数据前请导出。需要匹配的地图和 MOD。</small
+        >
+      </section>
+      <div class="consoleEnd">
+        <button id="removeFile" disabled>删除</button>
+        <button id="exportFile" disabled>导出文件</button>
+        <div class="space"></div>
+        <button id="loadFile" class="launch" disabled>读取存档</button>
+      </div>
+    </dialog>
+    <dialog id="seekTo">
+      <div class="head">录像定位<button data-close aria-label="取消跳转">×</button></div>
+      <form id="jumpForm" method="dialog">
+        <label>目标帧 <input id="frameNumber" type="number" required step="1" /></label>
+        <button type="submit">跳转</button>
+      </form>
+    </dialog>
+    <dialog id="seeking" aria-label="快进中">
+      <div class="head">正在快进</div>
+      <div class="end">
+        <progress id="seekProgress"></progress><button id="haltSeek">停在此处</button>
+      </div>
+    </dialog>
+    <dialog id="tree">
+      <div class="head">
+        科技树 <small id="treeInfo"></small><button data-close aria-label="关闭科技树">×</button>
+      </div>
+      <div class="treeSearch">
+        <input
+          id="findProduct"
+          type="search"
+          placeholder="搜索名称、单位 ID 或前置条件"
+          aria-label="搜索科技树"
+        />
+        <select id="treeFilter" aria-label="科技树分类">
+          <option value="all">全部科技</option>
+          <option value="open">已解锁</option>
+          <option value="closed">尚未解锁</option>
+          <option value="structure">建筑</option>
+          <option value="defense">防御</option>
+          <option value="infantry">步兵</option>
+          <option value="vehicle">战车</option>
+          <option value="aircraft">飞机</option>
+          <option value="naval">舰船</option>
+        </select>
+      </div>
+      <div id="treeList"></div>
+    </dialog>
+    <dialog id="manual">
+      <div class="head">战场指令<button data-close>×</button></div>
+      <div class="manual">
+        <details id="infoBox">
+          <summary>本局信息 · 查看开局设置和当前视角</summary>
+          <textarea id="matchNotes" readonly rows="8" spellcheck="false" aria-label="本局信息"></textarea>
+          <small>点击文字全选，按 Ctrl+C 复制。请另附出现问题时的操作步骤。</small>
+        </details>
+        <p>
+          左键点选或框选，按住 Shift
+          增减选择。左键点击目标可移动、攻击、采矿、占领或进驻。右键取消当前工具或选中。
+        </p>
+        <p>
+          选中基地车按 D 展开。先建电厂与矿厂，再建兵营、战车工厂和雷达。按 O
+          查看前置条件。同类围墙之间的空格可自动连接。点击侧栏图标生产，建成后选择位置放置。右键图标暂停，再次右键取消并退款。
+        </p>
+        <p>
+          选中同类生产建筑按 D 设为主要。维修厂和生产单位的建筑可以用 P 设集结点。
+          开启基地重新部署时，选中基地点击空地即可收起并移动。混合编队按 D 优先全体部署，再按一次收起。
+        </p>
+        <p>
+          按住 Ctrl 左键强攻单位、友军或树木，点空地则持续攻击地面。按住 Alt
+          左键强行移动、碾压敌人或跟随护卫。重火力可炸开围栏、炸断桥面，派工程师进入附近的桥梁维修小屋可修复桥梁。
+        </p>
+        <p>
+          按住 Z 可切换选择并规划多步指令，松开 Z
+          开始执行。新指令会中止该单位的计划。上车或进驻后可追加一步，手动卸载后执行。消耗单位的命令只能放在末尾。<br />
+          Q、W、E、R 切换建筑、防御、步兵和载具，已造好的建筑会直接进入放置预览。T 海军，Y 武器，X
+          间谍伪装，I 进入，P 集结，N 采矿，U 回仓。O 科技树，V 选同类，连按两次选全图同类。按 A
+          指定攻击移动位置，S 停止，D 部署或卸载，K 维修，L 出售。按住 Ctrl 加数字编队，数字键选队。H
+          回基地，J 定位最近战斗，C 开关自动跟随，方向键或按住中键移动视野，滚轮缩放。
+        </p>
+        <p>
+          F8 打开存档与录像，Ctrl+S 快速存档。录像中按逗号或句号逐帧查看。按 B 切换一号位托管，F
+          切换地形遮罩，M 切换声音，空格暂停。切换玩家可查看各自视野。其他位置仅供观察。
+        </p>
+        <p id="note"></p>
+      </div>
+      <div class="end">
+        <a href="/">模拟测试台</a><button data-close class="primary">返回战场</button>
+      </div>
+    </dialog>
+    <dialog id="over">
+      <div class="head">战斗报告</div>
+      <div class="manual" id="result"></div>
+      <small id="autoResult" role="status"></small>
+      <div class="end">
+        <button id="resultFilm">保存录像</button><button data-close>查看战场</button
+        ><button class="primary" id="again">新遭遇战</button>
+      </div>
+    </dialog>
+    <div id="loading" hidden>
+      <div>
+        <strong>RTS LAB</strong>
+        <h1>遭遇战</h1>
+        <progress id="progress" max="5" value="0"></progress>
+        <p id="loadStatus">读取本地资源</p>
+        <button id="retry" hidden>重新选图</button> <button id="failedMenu" hidden>主菜单</button>
+      </div>
+    </div>
+    <script type="module" src="/dist/apps/battle/main.js"></script>
+  </body>
+</html>
