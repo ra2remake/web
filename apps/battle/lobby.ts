@@ -1,10 +1,11 @@
-import { mapEnabled } from '@ra2remake/game/apps/maps.js'
+import { mapEnabled, sources } from '@ra2remake/game/apps/maps.js'
 import { mapTitle, theaterName } from './captions.js'
 import { tr, language, caption, localTable } from '@ra2remake/view/mods/language.js'
 import { sides as factionNames } from '@ra2remake/view/mods/labels.js'
 import { MapPreview } from './preview.js'
 import { button, element, countryName, input, select } from './client.js'
-import { defaultStrategy, isStrategy } from '@ra2remake/game/apps/local-match.js'
+import { activeBots } from '@ra2remake/game/apps/controllers.js'
+import type { BotType } from '@ra2remake/engine/apps/bridge.js'
 import { menuModes, supported } from '@ra2remake/mechanics/apps/rules/modes.js'
 import type { Mode } from '@ra2remake/mechanics/apps/rules/modes.js'
 import type { MatchMode, Entry, BattleCatalog } from '@ra2remake/view/apps/bridge.js'
@@ -15,8 +16,9 @@ import { Media } from './media.js'
 import { setEdition } from '@ra2remake/game/apps/mods.js'
 import type { Plan, Catalog } from '@ra2remake/game/apps/mods.js'
 import { expansion, roster, extended } from '@ra2remake/game/mods/editions.js'
-import { modError, differences } from './settings.js'
+import { modError, differences, title } from './settings.js'
 
+const mapPacks = sources.filter((s) => s.optional).map((s) => s.owner)
 const colorNames = localTable(() => [
   tr('中立'),
   tr('蓝色'),
@@ -57,7 +59,9 @@ export class Lobby {
   private readonly list = select('list')
   private readonly lookup: Map<string, Entry>
   private modes: Record<string, Mode> = {}
+  private bots: BotType[] = []
   private refreshModes() {
+    this.bots = activeBots(this.data.bots ?? [], this.plan.enabled)
     const selectMode = select('mode'),
       last = selectMode.value
     this.modes = menuModes(this.data.modeLayers ?? [], available(this.data, this.profile), this.plan)
@@ -73,6 +77,7 @@ export class Lobby {
   }
   private page = 0
   private fixedSeed = false
+  private readonly initialAuto: boolean
   private plan: Plan
   private media: Media
   constructor(
@@ -82,6 +87,7 @@ export class Lobby {
     initial: URLSearchParams,
     launch: (setup: Setup) => void,
   ) {
+    this.initialAuto = initial.has('auto')
     this.maps = maps.slice().sort((a, b) => a.players - b.players)
     const capacity = select('mapPlayers')
     for (const n of new Set(this.maps.map((m) => m.players)))
@@ -91,27 +97,15 @@ export class Lobby {
     for (const mod of new Set(
       maps
         .flatMap((m) => [m.mapMod, ...(m.additionalProviders ?? [])])
-        .filter(
-          (id) => !!id && !['user', 'community', 'ww:official-maps', 'ww:community-maps'].includes(id),
-        ),
+        .filter((id) => !!id && !['user', 'community', ...mapPacks].includes(id)),
     ))
       source.add(
         new Option(mod === 'yr' ? tr('尤里的复仇') : mod === 'ra2' ? tr('红色警戒 2') : mod, mod),
       )
-    if (
-      maps.some(
-        (m) => m.sourcePack === 'ww:official-maps' || m.additionalProviders?.includes('ww:official-maps'),
-      )
-    )
-      source.add(new Option(tr('官方地图库'), 'ww:official-maps'))
+    for (const id of mapPacks)
+      if (maps.some((m) => m.sourcePack === id || m.additionalProviders?.includes(id)))
+        source.add(new Option(title(id), id))
     if (maps.some((m) => m.userMap)) source.add(new Option(tr('用户地图库'), 'user'))
-    if (
-      maps.some(
-        (m) =>
-          m.sourcePack === 'ww:community-maps' || m.additionalProviders?.includes('ww:community-maps'),
-      )
-    )
-      source.add(new Option(tr('社区地图库'), 'ww:community-maps'))
     mode.onchange = () => this.filter()
     source.onchange = () => {
       if (source.value && !['yr', 'ra2'].includes(source.value)) select('origin').value = 'all'
@@ -190,16 +184,17 @@ export class Lobby {
     if (initial.has('short')) input('short').checked = initial.get('short') !== '0'
     if (initial.has('super')) input('super').checked = initial.get('super') !== '0'
     input('crates').checked = input('crates').disabled || initial.get('crates') === '1'
-    const sides = initial.get('sides')?.split(',')
-    if (sides && sides.length >= 1 && sides.length <= requested.players)
-      select('players').value = String(sides.length)
-    if (!sides && requested.variant) select('players').value = String(requested.players)
-    this.players(sides)
-    select('auto').value = initial.has('auto') ? 'bot' : 'human'
+    const selected = this.lookup.get(this.list.value)
+    if (selected) {
+      const sides = initial.get('sides')?.split(',')
+      const count = select('players')
+      if (sides && sides.length <= count.options.length) count.value = String(sides.length)
+      if (!sides && selected.variant) count.value = String(count.options.length)
+      this.players(sides)
+    }
     for (const [i, id] of (initial.get('bots')?.split(',') ?? []).entries()) {
       const seat = controls('controller')[i]
-      if (seat && isStrategy(id) && (i > 0 || initial.has('auto')))
-        seat.value = id === defaultStrategy ? 'bot' : id
+      if (seat && this.bots.some((bot) => bot.id === id) && (i > 0 || this.initialAuto)) seat.value = id
     }
     for (const [key, cls] of [
       ['teams', 'team'],
@@ -241,9 +236,8 @@ export class Lobby {
     for (const option of select('mapPlayers').options)
       if (option.value) option.text = tr('{0} 人', option.value)
     for (const option of select('mapMod').options) {
-      if (option.value === 'ww:official-maps') option.text = tr('官方地图库')
+      if (mapPacks.includes(option.value)) option.text = title(option.value)
       if (option.value === 'user') option.text = tr('用户地图库')
-      if (option.value === 'ww:community-maps') option.text = tr('社区地图库')
       if (option.value === 'yr') option.text = tr('尤里的复仇')
       if (option.value === 'ra2') option.text = tr('红色警戒 2')
     }
@@ -334,6 +328,12 @@ export class Lobby {
 
     element('modeHint').textContent = ''
     if (!entry) {
+      if (!this.bots.length) {
+        select('players').replaceChildren()
+        element('playersList').replaceChildren()
+        element('seatHelp').hidden = true
+        this.refresh()
+      }
       button('begin').disabled = true
       element('summary').textContent = tr('没有匹配的地图')
       return
@@ -367,9 +367,10 @@ export class Lobby {
         entry.problemSlot,
       )
     const count = select('players')
-    const previous = Math.max(1, Math.min(entry.players, Number(count.value) || 2))
+    const max = this.bots.length ? entry.players : 1
+    const previous = Math.max(1, Math.min(max, Number(count.value) || 2))
     count.replaceChildren(
-      ...Array.from({ length: entry.players }, (_, i) => new Option(String(i + 1), String(i + 1))),
+      ...Array.from({ length: max }, (_, i) => new Option(String(i + 1), String(i + 1))),
     )
     count.value = String(previous)
     this.players()
@@ -389,7 +390,7 @@ export class Lobby {
     const count = Number(select('players').value)
     box.replaceChildren()
     element('seatHelp').hidden = count >= 6 && count === total
-    button('addSeat').hidden = count >= total
+    button('addSeat').hidden = !this.bots.length || count >= total
     const defaults = [
       'americans',
       'russians',
@@ -427,15 +428,16 @@ export class Lobby {
         controller.id = 'auto'
         controller.add(new Option(tr('玩家'), 'human'))
       }
-      controller.add(new Option(tr('强力'), 'bot'))
-      controller.add(new Option(tr('突击'), 'vanguard'))
-      controller.add(new Option(tr('发展'), 'marshal'))
-      controller.add(new Option(tr('经典'), 'classic'))
-      controller.add(new Option(tr('生产测试'), 'showcase'))
-      controller.title = tr(
-        '生产测试 · 建基地、各兵种少量生产，不主动进攻或使用超武。强力 · 自动选择战术，突击 · 快攻集火，发展 · 扩张推进，经典 · 原测试 BOT',
-      )
-      controller.value = prev.controllers[i] ?? (i === 0 ? 'human' : 'bot')
+      for (const bot of this.bots) controller.add(new Option(caption(bot.label, bot.id), bot.id))
+      controller.title = this.bots
+        .map((bot) =>
+          [caption(bot.label, bot.id), bot.hint && caption(bot.hint, bot.id)].filter(Boolean).join(' · '),
+        )
+        .join('\n')
+      const previous = prev.controllers[i]
+      const fallback = i === 0 && !previous && !this.initialAuto ? 'human' : (this.bots[0]?.id ?? 'human')
+      controller.value =
+        previous && [...controller.options].some((o) => o.value === previous) ? previous : fallback
       const nation = document.createElement('div'),
         flag = document.createElement('img'),
         country = field('country', i, tr('国家'))
@@ -636,7 +638,9 @@ export class Lobby {
       entry,
       seed: input('seed').valueAsNumber,
       auto: select('auto').value !== 'human',
-      strategies: values('controller').map((id) => (isStrategy(id) ? id : defaultStrategy)),
+      strategies: values('controller').map((id) =>
+        id === 'human' ? (this.bots[0]?.id ?? 'manual') : id,
+      ),
       colors: [colors[0]!, ...palette.map((index) => colors[Number(index)]!)],
     }
   }

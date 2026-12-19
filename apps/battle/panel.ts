@@ -143,7 +143,7 @@ export class Panel {
     const authority = [g.observer, g.match.ended, g.auto].join('/')
     if (this.authority !== authority) {
       this.authority = authority
-      button('bot').disabled = g.observer || g.match.ended
+      button('bot').disabled = g.observer || g.match.ended || g.match.strategies[0] === 'manual'
       button('bot').title = g.observer ? tr('其他位置只能由 BOT 控制') : tr('B 切换一号位托管')
       for (const id of ['sell', 'repair']) button(id).disabled = g.auto || g.match.ended
       for (const id of ['commands', 'catalog', 'jobs'])

@@ -16,8 +16,8 @@ import type { Info, Row, Signal, Lane, Point, Rules } from '@ra2remake/engine/mo
 import type { Landscape, Entry } from '@ra2remake/view/apps/bridge.js'
 import type { View } from '@ra2remake/engine/packages/output/index.js'
 import { SeatMemory, SightChanges } from '@ra2remake/view/apps/render/sight.js'
-import { localMatch } from '@ra2remake/game/apps/local-match.js'
-import type { LocalMatch, Archive } from '@ra2remake/game/apps/local-match.js'
+import { localMatch } from '@ra2remake/engine/apps/local-match.js'
+import type { LocalMatch, Options } from '@ra2remake/engine/apps/local-match.js'
 import type { Briefing } from '@ra2remake/engine/apps/briefing.js'
 import type { Textures } from './textures.js'
 import { building, unitLane } from '@ra2remake/engine/modules/tactics/api.js'
@@ -191,7 +191,7 @@ export class Client {
     readonly sprites: Textures,
     seed: number,
     auto: boolean,
-    options: { file?: Archive; strategies?: readonly string[] } = {},
+    options: Options = {},
   ) {
     sprites.alias(data.actorAliases ?? {})
     this.match = localMatch(data.packs, data.id, seed, auto, options)

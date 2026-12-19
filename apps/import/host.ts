@@ -6,7 +6,6 @@ import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
 import { editions, roster, expansion as yrRoster } from '@ra2remake/game/mods/editions.js'
 import { maps as loadMaps, modRoot, packageDir, slug } from '@ra2remake/game/node.js'
 import { loadModMaps } from '@ra2remake/importer/mod-maps.mjs'
-import { botSource } from '@ra2remake/game/apps/maps.js'
 import { discover } from './installed.js'
 import { panels, panelArt } from './panel-art.js'
 import { mediaLayer, MediaStack } from './resources.js'
@@ -67,7 +66,6 @@ function readyHost() {
     }
   }
   const providers = new Map<string, string>()
-  providers.set(botSource.owner, packageDir(modRoot, botSource.folder))
   for (const { id } of editions)
     if (!local.missing.includes(id)) providers.set(id, packageDir(modRoot, slug(id)))
   for (const [id, { folder }] of local.mods)
@@ -92,6 +90,7 @@ function readyHost() {
     )
   const catalog: BattleCatalog = {
     available: true,
+    bots: local.bots,
     unitNames: {
       ra2: unitNames(library, arsenal.base.presentation, false),
       yr: unitNames(library, arsenal.addon.presentation, true),

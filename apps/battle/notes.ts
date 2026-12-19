@@ -1,5 +1,6 @@
 import { lightLabel } from './environment.js'
-import { theaterName, mapTitle, toolName, strategyName } from './captions.js'
+import type { BotType } from '@ra2remake/engine/apps/bridge.js'
+import { theaterName, mapTitle, toolName } from './captions.js'
 import { tr, caption } from '@ra2remake/view/mods/language.js'
 import { clock, countryName } from './client.js'
 import type { Client } from './client.js'
@@ -12,10 +13,12 @@ export function matchNotes(
   game: Client,
   scene: Scene,
   { params, seed, auto }: Pick<Setup, 'params' | 'seed' | 'auto'>,
+  types: readonly BotType[],
 ) {
   const { match, entry } = game,
     config = game.rules.map.match!,
     { land } = scene
+  const strategyName = (id: string) => caption(types.find((b) => b.id === id)?.label ?? id, id)
   const slots = params.get('slots')?.split(',') ?? []
   const point = (p: { x: number; y: number }) => '(' + p.x + ', ' + p.y + ')'
   const on = (value: boolean) => (value ? tr('开') : tr('关'))

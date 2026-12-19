@@ -7,7 +7,7 @@ import type { Pack } from '@ra2remake/engine/packages/content/index.js'
 import { compose, splitLayers } from '@ra2remake/engine/packages/content/index.js'
 import { catalog } from '@ra2remake/game/apps/mods.js'
 import { mechanics, roster, extended, expansion, editions } from '@ra2remake/game/mods/editions.js'
-import { manifest, modRoot, plugin, slug, packageDir } from '@ra2remake/game/node.js'
+import { botTypes, manifest, modRoot, plugin, slug, packageDir } from '@ra2remake/game/node.js'
 import { assetRoot } from './library.js'
 const fixed = new Set(editions.map((m) => slug(m.id)))
 function present(pack: Pack) {
@@ -137,5 +137,9 @@ export function discover(root = modRoot, packages = installed) {
       warnings.push(folder + ' · ' + (/^[A-Z_]+$/.test(code) ? code : 'INVALID_MOD'))
     }
   }
-  return { mods, warnings, unavailable, missing }
+  const owners = [...editions.map((pack) => ({ pack, folder: slug(pack.id) })), ...mods.values()]
+  const bots = owners.flatMap(({ pack, folder }) =>
+    unavailable[pack.id] ? [] : botTypes(pack.id, folder, packages),
+  )
+  return { mods, warnings, unavailable, missing, bots }
 }

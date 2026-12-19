@@ -69,16 +69,6 @@ export function toolName(tool: Tool) {
   }
   return tr(labels[tool])
 }
-export function strategyName(strategy: string) {
-  const labels: Record<string, string> = {
-    classic: '经典',
-    adaptive: '强力',
-    marshal: '发展',
-    vanguard: '突击',
-    showcase: '生产测试',
-  }
-  return labels[strategy] ? tr(labels[strategy]!) : strategy
-}
 export function armorName(id: string) {
   const armor: Record<string, string> = {
     none: '无护甲',

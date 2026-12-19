@@ -20,9 +20,10 @@ const sibling = readdirSync(base, { withFileTypes: true }).find((entry) => {
     return false
   }
 })
-const { registerPackages, packageFile, refreshPackages } = await (sibling
+const registry = await (sibling
   ? import(pathToFileURL(resolve(base, sibling.name, 'dist/packages.js')).href)
   : import('@ra2remake/game/packages.js'))
+const { registerPackages, packageFile, refreshPackages } = registry
 registerPackages()
 const { handleImport } = await import('@ra2remake/importer/http.mjs')
 const { createBattleHost } = await import('../dist/apps/import/host.js')
@@ -87,16 +88,24 @@ const server = createServer((req, res) => {
 
   try {
     let file
-    const mod = /^\/modules\/([a-z0-9-]+)\/((?:[a-z-]+\/)*[a-z0-9-]+\.js)$/.exec(url)
+    const mod = /^\/modules\/([a-z0-9][a-z0-9._-]*)\/((?:[a-z-]+\/)*[a-z0-9-]+\.js)$/.exec(url)
     if (
       mod &&
       packages.has(mod[1]) &&
       !['node.js', 'cli.js'].includes(mod[2]) &&
+      url !== '/modules/game/apps/local-match.js' &&
       !mod[2].startsWith('apps/headless/')
     )
       file =
         packageFile('@ra2remake/' + mod[1] + '/' + mod[2]) ??
         resolveModule('@ra2remake/' + mod[1] + '/' + mod[2])
+    // Additional MODs expose only their declared bot entry and its private ESM subtree.
+    if (
+      mod &&
+      /^(?:bots\.js$|bots\/|apps\/bot\.js$|apps\/bots\/)/.test(mod[2]) &&
+      Array.isArray(registry.installed.get('@ra2remake/' + mod[1])?.bots)
+    )
+      file = packageFile('@ra2remake/' + mod[1] + '/' + mod[2])
     if (/^\/dist\/apps\/(?:(battle|web)\/[a-z0-9-]+|scene)\.js$/.test(url))
       file = resolve(root, url.slice(1))
     if (/^\/vendor\/[a-zA-Z0-9_-]+\.js$/.test(url))

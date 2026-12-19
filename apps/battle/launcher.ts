@@ -1,3 +1,4 @@
+import { matchBots, controllers, type BotModule } from '@ra2remake/game/apps/controllers.js'
 import { mapEnabled } from '@ra2remake/game/apps/maps.js'
 import { bindImports } from './imports.js'
 import { SpriteLayer } from './sprite-layer.js'
@@ -12,8 +13,8 @@ import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
 import { Settings, modError } from './settings.js'
 import { LibraryPanel } from './archive.js'
 import { bindPlayback } from './playback.js'
-import { describe, resolveRecord } from '@ra2remake/game/apps/local-match.js'
-import type { Archive, Launch } from '@ra2remake/game/apps/local-match.js'
+import { describe, resolveRecord } from '@ra2remake/engine/apps/local-match.js'
+import type { Archive, Launch } from '@ra2remake/engine/apps/local-match.js'
 import { available, readProfile } from './profile.js'
 import type { Profile } from './profile.js'
 import { Media } from './media.js'
@@ -100,6 +101,16 @@ async function start(
     const result = buildWorld(recipe, entry, battleSettings(params), { list: catalog, plan })
     if (review !== undefined) colors = [...teamColors]
     const lighting = review === undefined ? result.landscape.lighting : undefined
+    const types = matchBots(media.catalog.bots ?? [], plan.enabled, file?.bots)
+    const modules = new Map<string, BotModule>()
+    if (file?.kind !== 'replay') {
+      const ids = file?.bots ?? strategies ?? [types[0]?.id]
+      for (const { id, folder } of types)
+        if (ids.includes(id) && !modules.has(folder)) {
+          const url = '/modules/' + folder + '/bots.js'
+          modules.set(folder, await import(url))
+        }
+    }
     const game = new Client(
       entry,
       { ...result, unitNames: media.catalog.unitNames?.[media.yr ? 'yr' : 'ra2'] },
@@ -107,7 +118,10 @@ async function start(
       new Textures(actors, colors, lighting),
       seed,
       auto,
-      file ? { file } : strategies ? { strategies } : {},
+      {
+        ...(file ? { file } : strategies ? { strategies } : {}),
+        ...(modules.size ? { controllers: controllers(types, (folder) => modules.get(folder)) } : {}),
+      },
     )
     document.body.dataset.mapHash = entry.hash
     document.body.dataset.page = 'battle'
@@ -176,7 +190,7 @@ async function start(
     }
     button('help').onclick = () => {
       const field = element<HTMLTextAreaElement>('matchNotes')
-      field.value = matchNotes(game, scene, { params, seed, auto })
+      field.value = matchNotes(game, scene, { params, seed, auto }, types)
       field.onclick = () => field.select()
       element<HTMLDetailsElement>('infoBox').open = false
       const manual = element<HTMLDialogElement>('manual')
