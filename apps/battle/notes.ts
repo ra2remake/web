@@ -30,7 +30,7 @@ export function matchNotes(
       mapTitle(entry) + ' (' + entry.name + ')',
       theaterName(game.data.landscape.theater),
       lightLabel(game.data.landscape.lighting),
-      tr('种子 {0}', seed),
+      game.online ? tr('联机对战') : tr('种子 {0}', seed),
     ].join(' · '),
     [
       tr('玩法 {0}', caption(game.data.modeLabel ?? params.get('mode') ?? '作战', 'mode')),
@@ -55,12 +55,19 @@ export function matchNotes(
     ...match.players.map((id, i) => {
       const country = config.countries[id]!
       return [
-        tr('{0} 号 {1}', id, controller(i !== 0 || auto)),
+        tr(
+          '{0} 号 {1}',
+          id,
+          game.online?.start.room.seats[i]?.user ??
+            controller(game.online ? match.automated(id) : i !== 0 || auto),
+        ),
         countryName(country),
         tr('位置 {0}', Number(slots[i] ?? i) + 1),
         config.teams[id] ? tr('{0} 队', config.teams[id]) : tr('独立'),
         game.colors[id],
-        ...(i !== 0 || auto ? [tr('策略 {0}', strategyName(match.strategies[i]!))] : []),
+        ...((game.online ? match.automated(id) : i !== 0 || auto)
+          ? [tr('策略 {0}', strategyName(match.strategies[i]!))]
+          : []),
       ].join(' · ')
     }),
     'MOD ' + game.data.packs.map((p) => p.id + '@' + p.version).join(' → '),
@@ -69,7 +76,11 @@ export function matchNotes(
       tr('第 {0} 帧', game.time),
       tr('每秒 {0} 帧', game.rules.tickRate),
       tr('视角 {0}', game.player),
-      match.replay ? tr('录像回放') : tr('一号位当前为 {0}', controller(match.automated(1))),
+      game.online
+        ? game.online.start.room.name
+        : match.replay
+          ? tr('录像回放')
+          : tr('一号位当前为 {0}', controller(match.automated(1))),
       tr('地形遮罩 {0}', on(game.shroud)),
     ].join(' · '),
     [

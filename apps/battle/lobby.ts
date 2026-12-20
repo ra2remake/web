@@ -1,10 +1,12 @@
+import type { Room } from '@ra2remake/client/index.js'
+import { networkMap } from '@ra2remake/view/apps/online.js'
 import { mapEnabled, sources } from '@ra2remake/game/apps/maps.js'
 import { mapTitle, theaterName } from './captions.js'
 import { tr, language, caption, localTable } from '@ra2remake/view/mods/language.js'
 import { sides as factionNames } from '@ra2remake/view/mods/labels.js'
 import { MapPreview } from './preview.js'
 import { button, element, countryName, input, select } from './client.js'
-import { activeBots } from '@ra2remake/game/apps/controllers.js'
+import { activeBots } from '@ra2remake/mechanics/apps/bot-catalog.js'
 import type { BotType } from '@ra2remake/engine/apps/bridge.js'
 import { menuModes, supported } from '@ra2remake/mechanics/apps/rules/modes.js'
 import type { Mode } from '@ra2remake/mechanics/apps/rules/modes.js'
@@ -13,13 +15,13 @@ import { colors } from './textures.js'
 import { available } from './profile.js'
 import type { Profile } from './profile.js'
 import { Media } from './media.js'
-import { setEdition } from '@ra2remake/game/apps/mods.js'
+import { defaultPlan, setEdition } from '@ra2remake/game/apps/mods.js'
 import type { Plan, Catalog } from '@ra2remake/game/apps/mods.js'
 import { expansion, roster, extended } from '@ra2remake/game/mods/editions.js'
 import { modError, differences, title } from './settings.js'
 
 const mapPacks = sources.filter((s) => s.optional).map((s) => s.owner)
-const colorNames = localTable(() => [
+export const colorNames = localTable(() => [
   tr('中立'),
   tr('蓝色'),
   tr('红色'),
@@ -54,6 +56,8 @@ export interface Setup {
   strategies?: string[]
 }
 export class Lobby {
+  private network: ReadonlySet<string> | undefined
+  private restoreLocal: (() => void) | undefined
   readonly dialog = element<HTMLDialogElement>('lobby')
   private readonly preview = new MapPreview()
   private readonly list = select('list')
@@ -109,9 +113,9 @@ export class Lobby {
     mode.onchange = () => this.filter()
     source.onchange = () => {
       if (source.value && !['yr', 'ra2'].includes(source.value)) select('origin').value = 'all'
-      this.filter()
+      this.browse()
     }
-    capacity.onchange = () => this.filter()
+    capacity.onchange = () => this.browse()
     this.lookup = new Map(maps.map((m) => [m.hash, m]))
     this.plan = profile.plan
     const yrOption = select('edition').querySelector<HTMLOptionElement>('option[value=yr]')
@@ -131,10 +135,10 @@ export class Lobby {
     if (modeId && supported(requested, this.modes).includes(modeId)) mode.value = modeId
     this.filter(requested.hash)
     this.list.onchange = () => this.details()
-    select('origin').onchange = () => this.filter()
-    input('search').oninput = () => this.filter()
-    button('prevMaps').onclick = () => this.filter('', this.page - 1)
-    button('nextMaps').onclick = () => this.filter('', this.page + 1)
+    select('origin').onchange = () => this.browse()
+    input('search').oninput = () => this.browse()
+    button('prevMaps').onclick = () => this.browse(this.page - 1)
+    button('nextMaps').onclick = () => this.browse(this.page + 1)
     select('players').onchange = () => this.players()
     button('addSeat').onclick = () => {
       const count = select('players')
@@ -225,9 +229,142 @@ export class Lobby {
         input('seed').value = String(crypto.getRandomValues(new Uint32Array(1))[0])
       const setup = this.get()
       if (!setup) return
+      if (this.network) return
       this.dialog.close()
       launch(setup)
     }
+  }
+  beginNetwork(maps: ReadonlySet<string>) {
+    if (this.network) return
+    const previous = this.plan,
+      hash = this.list.value,
+      fixedSeed = this.fixedSeed
+    const fields = [
+      'edition',
+      'mode',
+      'mapPlayers',
+      'mapMod',
+      'origin',
+      'initialSpeed',
+      'defeatMode',
+    ].map(select)
+    const inputs = [...this.dialog.querySelectorAll<HTMLInputElement>('input')]
+    const restore = [...fields, ...inputs].map((el) => {
+      const value = el.value,
+        checked = el instanceof HTMLInputElement && el.checked
+      return () => {
+        el.value = value
+        if (el instanceof HTMLInputElement) el.checked = checked
+      }
+    })
+    const user = select('mapMod').querySelector<HTMLOptionElement>('option[value="user"]')
+    const oldPlayers = select('players').value
+    const previousSeats = ['country', 'slot', 'team', 'color', 'controller'].map(
+      (k) => [k, values(k)] as const,
+    )
+    this.network = maps
+    if (user) user.hidden = true
+    this.restoreLocal = () => {
+      this.network = undefined
+      if (user) user.hidden = false
+      this.fixedSeed = fixedSeed
+      this.plan = previous
+      this.media = new Media(this.data, previous)
+      this.refreshModes()
+      restore.forEach((f) => f())
+      element('playersList').replaceChildren()
+      this.filter(hash)
+      select('players').value = oldPlayers
+      this.players()
+      for (const [key, list] of previousSeats)
+        controls(key).forEach((el, i) => {
+          if (list[i]) el.value = el.dataset.before = list[i]!
+        })
+      this.refresh()
+    }
+    this.resetFilters()
+    element('playersList').replaceChildren()
+    this.filter(hash)
+  }
+  private resetFilters() {
+    select('mapMod').value =
+      select('mode').value =
+      select('mapPlayers').value =
+      input('search').value =
+        ''
+    select('origin').value = 'all'
+  }
+  endNetwork() {
+    this.restoreLocal?.()
+    this.restoreLocal = undefined
+  }
+  networkSetup(currentMap?: string) {
+    if (currentMap && this.list.value !== currentMap) {
+      const mode = select('mode').value
+      this.resetFilters()
+      select('mode').value = mode
+      this.filter(currentMap)
+    }
+    const map = this.lookup.get(this.list.value)
+    if (!map) return null
+    select('players').value = String(map.players)
+    element('playersList').replaceChildren()
+    this.players()
+    return this.get()
+  }
+  roomSettings(room: Room) {
+    const { launch } = room
+    if (launch.enabled.join() !== this.plan.enabled.join()) {
+      this.plan = defaultPlan(available(this.data, this.profile), {
+        order: launch.enabled,
+        enabled: launch.enabled,
+      })
+      this.media = new Media(this.data, this.plan)
+      this.refreshModes()
+    }
+    this.resetFilters()
+    const q = launch.options
+    select('mode').value = q.mode ?? ''
+    this.filter(launch.map.hash)
+    input('seed').value = String(room.seed)
+    input('money').value = q.credits ?? '10000'
+    input('units').value = q.units ?? '0'
+    input('tech').value = q.tech ?? '10'
+    select('initialSpeed').value = q.initialSpeed ?? '3'
+    for (const id of [
+      'solidBridges',
+      'noHuts',
+      'allyBase',
+      'multiEngineer',
+      'yardStart',
+      'short',
+      'crates',
+      'super',
+      'fogOfWar',
+      'explored',
+      'redeploy',
+      'autoRepair',
+      'alwaysRadar',
+      'invincibleTech',
+    ]) {
+      const setting = q[id === 'fogOfWar' ? 'fog' : id]
+      input(id).checked =
+        setting === undefined
+          ? ['allyBase', 'short', 'super', 'redeploy', 'autoRepair'].includes(id)
+          : setting === '1'
+    }
+    select('defeatMode').value = room.policies.defeated
+    this.roomMarkers(room)
+  }
+  roomMarkers(room: Room) {
+    select('players').value = String(room.seats.length)
+    this.players()
+    for (const s of room.seats) {
+      const i = s.player - 1
+      controls('slot')[i]!.value = String(s.position)
+      controls('color')[i]!.value = String(colors.indexOf(s.color))
+    }
+    void this.preview.show(this.lookup.get(room.launch.map.hash), this.media.params)
   }
   get configuration(): Profile {
     return { ...this.profile, plan: this.plan }
@@ -250,14 +387,18 @@ export class Lobby {
     this.filter()
   }
   private edition() {
-    if (this.dialog.open) void this.preview.show(this.lookup.get(this.list.value), this.media.params)
+    if (this.dialog.open || this.network)
+      void this.preview.show(this.lookup.get(this.list.value), this.media.params)
     select('edition').value = this.plan.enabled.includes(expansion.id) ? 'yr' : 'ra2'
     element('lobbyMods').textContent = tr('{0} 个 MOD 已启用', this.plan.enabled.length)
     const missing = !this.plan.enabled.includes(roster.id)
     element('error').textContent = missing ? tr('请在设置中启用原版国家与单位 MOD。') : ''
     button('begin').disabled = missing || !this.lookup.has(this.list.value)
   }
-  private filter(preferred = this.list.value, page?: number) {
+  private browse(page?: number) {
+    this.filter(page === undefined ? this.list.value : '', page, !!this.network)
+  }
+  private filter(preferred = this.list.value, page?: number, browsing = false) {
     const origin = select('origin').value,
       mode = select('mode').value as MatchMode,
       source = select('mapMod').value,
@@ -268,6 +409,8 @@ export class Lobby {
       (m) =>
         (mode ? supported(m, this.modes).includes(mode) : supported(m, this.modes).length > 0) &&
         mapEnabled(m, this.plan) &&
+        (!this.network ||
+          (m.players >= 2 && this.network.has(m.hash) && networkMap(m, this.plan.enabled))) &&
         (!source ||
           m.mapMod === source ||
           m.sourcePack === source ||
@@ -313,13 +456,15 @@ export class Lobby {
         return opt
       }),
     )
-    this.list.value = rows.find((m) => m.hash === preferred)?.hash ?? rows[0]?.hash ?? ''
+    this.list.value =
+      rows.find((m) => m.hash === preferred)?.hash ?? (browsing ? '' : rows[0]?.hash) ?? ''
     element('pages').hidden = total <= 1
     element('mapCount').textContent = tr('{0} 张', visible.length.toLocaleString(language))
     element('pageText').textContent = this.page + 1 + ' / ' + total
     button('prevMaps').disabled = this.page <= 0
     button('nextMaps').disabled = this.page >= total - 1
-    this.details()
+    // Browsing must not change the room map or apply a candidate map's rules.
+    if (!browsing) this.details()
   }
   private details() {
     const entry = this.lookup.get(this.list.value)
@@ -329,7 +474,7 @@ export class Lobby {
 
     element('modeHint').textContent = ''
     if (!entry) {
-      if (!this.bots.length) {
+      if (this.network || !this.bots.length) {
         select('players').replaceChildren()
         element('playersList').replaceChildren()
         element('seatHelp').hidden = true
@@ -368,10 +513,14 @@ export class Lobby {
         entry.problemSlot,
       )
     const count = select('players')
-    const max = this.bots.length ? entry.players : 1
-    const previous = Math.max(1, Math.min(max, Number(count.value) || 2))
+    const max = this.network || this.bots.length ? entry.players : 1
+    const minimum = this.network ? 2 : 1
+    const previous = Math.max(minimum, Math.min(max, Number(count.value) || 2))
     count.replaceChildren(
-      ...Array.from({ length: max }, (_, i) => new Option(String(i + 1), String(i + 1))),
+      ...Array.from(
+        { length: max - minimum + 1 },
+        (_, i) => new Option(String(i + minimum), String(i + minimum)),
+      ),
     )
     count.value = String(previous)
     this.players()
@@ -391,7 +540,7 @@ export class Lobby {
     const count = Number(select('players').value)
     box.replaceChildren()
     element('seatHelp').hidden = count >= 6 && count === total
-    button('addSeat').hidden = !this.bots.length || count >= total
+    button('addSeat').hidden = (!this.network && !this.bots.length) || count >= total
     const defaults = [
       'americans',
       'russians',
@@ -425,10 +574,8 @@ export class Lobby {
       index.className = 'number'
       index.textContent = String(i + 1)
       const controller = field('controller', i, tr('控制方式'))
-      if (i === 0) {
-        controller.id = 'auto'
-        controller.add(new Option(tr('玩家'), 'human'))
-      }
+      if (i === 0) controller.id = 'auto'
+      if (i === 0) controller.add(new Option(tr('玩家'), 'human'))
       for (const bot of this.bots) controller.add(new Option(caption(bot.label, bot.id), bot.id))
       controller.title = this.bots
         .map((bot) =>
@@ -496,7 +643,7 @@ export class Lobby {
     }
     this.refresh()
   }
-  private get countries() {
+  get countries() {
     return this.media.yr ? this.data.countries.yr : this.data.countries.ra2
   }
   private matchup() {
@@ -536,7 +683,11 @@ export class Lobby {
   private practiceHint() {
     const teams = values('team')
     const solo = teams.length === 1 || (teams[0] !== '0' && teams[0] !== '?' && new Set(teams).size === 1)
-    element('lobbyTitle').textContent = solo ? tr('遭遇战 · 练习模式（无胜负）') : tr('遭遇战')
+    element('lobbyTitle').textContent = this.network
+      ? tr('创建房间')
+      : solo
+        ? tr('遭遇战 · 练习模式（无胜负）')
+        : tr('遭遇战')
   }
   private refresh() {
     this.practiceHint()

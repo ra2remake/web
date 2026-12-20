@@ -1,4 +1,5 @@
-import { seatView } from '@ra2remake/view/apps/seat.js'
+import type { OnlineSeat } from '@ra2remake/client/index.js'
+import { seatView, defeatViews } from '@ra2remake/view/apps/seat.js'
 import { Selection } from '@ra2remake/view/apps/render/selection.js'
 import type { LocalNames } from '@ra2remake/view/apps/bridge.js'
 import { tr, caption, resolveText, localTable } from '@ra2remake/view/mods/language.js'
@@ -50,12 +51,13 @@ export const element = <T extends HTMLElement = HTMLElement>(id: string) =>
 export const button = (id: string) => element<HTMLButtonElement>(id)
 export const input = (id: string) => element<HTMLInputElement>(id)
 export const select = (id: string) => element<HTMLSelectElement>(id)
-export function say(text: string, alarm = false) {
+export function say(text: string, alarm = false, chat = false) {
   const box = element('notifications')
-  if (box.lastChild?.textContent === text) return
+  if (!chat && box.lastChild?.textContent === text) return
   const line = document.createElement('div')
   line.textContent = text
   if (alarm) line.className = 'alarm'
+  if (chat) line.className = 'chat'
   box.append(line)
   while (box.childNodes.length > 5) box.firstChild?.remove()
   setTimeout(() => line.remove(), 4800)
@@ -168,6 +170,20 @@ export class Client {
     return this.memory.remembers(key)
   }
   player = 1
+  focus = 1
+  defeated = false
+  private defeatMode: 'all' | 'team' = 'team'
+  get perspectives(): readonly number[] {
+    if (this.online) return this.online.grant.choices
+    return this.defeated
+      ? defeatViews(
+          this.match.players,
+          this.rules.map.match!.teams,
+          this.match.players[0]!,
+          this.defeatMode,
+        )
+      : this.match.players
+  }
   tool: Tool = 'select'
   build = ''
   launcher = 0
@@ -183,6 +199,7 @@ export class Client {
   warnings: string[] = []
   private unsubscribe = () => {}
   private previousLow = false
+  lastFrame = 0
   sound: SoundSink = () => {}
   constructor(
     readonly entry: Entry,
@@ -192,21 +209,35 @@ export class Client {
     seed: number,
     auto: boolean,
     options: Options = {},
+    readonly online?: OnlineSeat,
   ) {
     sprites.alias(data.actorAliases ?? {})
-    this.match = localMatch(data.packs, data.id, seed, auto, options)
+    this.player = online?.start.player ?? 1
+    this.match = online?.match ?? localMatch(data.packs, data.id, seed, auto, options)
     this.rules = this.match.rules
     this.labels = this.match.labels
     this.publicMap = this.match.terrain
     const notes = this.match.initialNotes()
+    this.defeatMode = record(notes)
+      ? notes.defeatMode === 'all'
+        ? 'all'
+        : 'team'
+      : select('defeatMode').value === 'all'
+        ? 'all'
+        : 'team'
     this.installMemories(notes)
-    this.seat = seatView(this.match, 1)
+    this.seat = seatView(this.match, this.player)
     this.view = this.seat.query()
     this.warnings = [...data.warnings, ...ground.warnings, ...sprites.warnings]
     if (this.match.presentationChanged) this.warnings.push('表现资源与记录版本有差异，已使用本地资源。')
     if (record(notes)) {
       const player = integer(notes.player, 'seat', 1, this.match.players.length)
-      this.switchTo(player)
+      this.defeated =
+        !online &&
+        !this.match.replay &&
+        !!this.match.observe(this.match.players[0]!).query().info.economy?.eliminated
+      const saved = notes.overview === true ? 0 : player
+      this.switchTo(this.perspectives.includes(saved) ? saved : this.perspectives[0]!)
       check(Array.isArray(notes.selected), 'INVALID_SELECTION')
       this.selected.clear()
       for (const id of notes.selected) if (typeof id === 'number' && this.row(id)) this.selected.add(id)
@@ -219,13 +250,28 @@ export class Client {
           zoom: integer(z, 'zoom', 500, 2500) / 1000,
         }
       }
-    } else this.switchTo(1)
+    } else this.switchTo(online?.grant.focus ?? this.player)
+    if (online) {
+      online.onView = () => {
+        this.player = online.output.player
+        this.memories.clear()
+        this.installMemories(null)
+        this.switchTo(online.grant.focus)
+      }
+      online.onFrame = () => {
+        this.remember()
+        this.update()
+        this.lastFrame = performance.now()
+      }
+    }
     if (options.file) this.paused = true
   }
   readonly camera?: Point & { zoom: number }
   saveNotes(center?: Point, zoom = 1): Json {
     return {
       player: this.player,
+      overview: this.focus === 0,
+      defeatMode: this.defeatMode,
       selected: [...this.selected],
       tab: this.tab,
       camera: center
@@ -242,6 +288,7 @@ export class Client {
     )
     const charts = new Map<number, SightChanges>()
     for (const [i, player] of this.match.players.entries()) {
+      if (this.online && player !== this.player) continue
       const team = this.rules.map.match?.teams[player] ?? 0
       if (team && !charts.has(team)) charts.set(team, new SightChanges())
       const memory = new SeatMemory(this.rules, player, charts.get(team))
@@ -272,7 +319,10 @@ export class Client {
     return this.sprites.teams
   }
   get observer() {
-    return !!this.match.replay || this.player !== this.match.players[0]
+    return (
+      !!this.match.replay ||
+      (this.online ? this.online.grant.readOnly : this.defeated || this.player !== this.match.players[0])
+    )
   }
   get time() {
     return this.match.nextTick
@@ -293,7 +343,7 @@ export class Client {
     return this.selected.resolve(this.view.rows, this.current).owned
   }
   get auto() {
-    return this.match.automated(this.player)
+    return this.observer || this.match.automated(this.player)
   }
   tag(id: string, tag: string) {
     return this.rules.units[id]!.tags.includes(tag)
@@ -305,7 +355,14 @@ export class Client {
     if (value === undefined && id === 'terrain:tree') return tr('树木')
     return caption(value, id)
   }
-  switchTo(player: number) {
+  switchTo(focus: number) {
+    if (!this.perspectives.includes(focus)) return
+    if (this.online && this.online.grant.focus !== focus) {
+      this.online.focus(focus)
+      return
+    }
+    this.focus = focus
+    const player = focus || this.match.players[0]!
     this.unsubscribe()
     this.drafts.finish()
     this.cancel()
@@ -320,9 +377,10 @@ export class Client {
     this.arrivals.clear()
     this.player = player
     this.lastBattle = undefined
-    this.memory = this.memories.get(player)!
-    const output = (this.seat = seatView(this.match, player))
+    this.memory = focus === 0 ? new SeatMemory(this.rules, player) : this.memories.get(player)!
+    const output = (this.seat = seatView(this.match, focus))
     this.view = output.query()
+    if (focus === 0) this.memory.observe(this.view)
     // Existing infantry are not fresh parachute drops. Construction
     // timing comes from each observation, independently of first sight.
     for (const row of this.view.rows) this.arrivals.set(row.id, -1000)
@@ -422,13 +480,25 @@ export class Client {
     })
   }
   advance() {
-    if (this.match.ended) return
+    if (this.online || this.match.ended) return
     this.match.advance()
     this.remember()
+    if (
+      !this.match.replay &&
+      !this.defeated &&
+      !this.match.ended &&
+      this.match.observe(this.match.players[0]!).query().info.economy?.eliminated
+    ) {
+      this.defeated = true
+      this.switchTo(this.perspectives[0]!)
+      say(tr('已战败，进入观战'))
+      return
+    }
     this.update()
   }
   private remember() {
     for (const [player, memory] of this.memories) memory.observe(this.match.observe(player).query())
+    if (this.focus === 0) this.memory.observe(this.match.overview().query())
     const film = this.match.replay
     if (film && (this.time - film.first) % 600 === 0 && !this.match.ended)
       this.match.bookmark(this.saveNotes())
@@ -554,14 +624,17 @@ export class Client {
     }
   }
   send(type: string, payload: PlayerIntent['payload']) {
-    if (this.match.replay || this.match.ended || this.budget.eliminated) return
+    if (this.observer || this.match.ended || this.budget.eliminated) return
     if (this.drafts.active && type.startsWith('order:')) {
       const error = this.drafts.queue(this, type, payload)
       if (error) say(error, true)
       return
     }
     if (!this.seat.send({ type, payload }))
-      say(this.observer ? tr('该位置仅供观察') : tr('按 B 切回手动指挥'), true)
+      say(
+        this.online ? tr('等待其他玩家') : this.observer ? tr('该位置仅供观察') : tr('按 B 切回手动指挥'),
+        true,
+      )
   }
   cancel() {
     this.tool = 'select'

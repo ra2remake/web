@@ -96,20 +96,7 @@ export class Panel {
       b.title = captions[i] + ' · ' + note.textContent
       b.append(note)
     })
-    select('seat').replaceChildren(
-      ...game.rules.map.players.map(
-        (p) =>
-          new Option(
-            tr(
-              '玩家 {0}{1} · {2}',
-              p,
-              game.rules.map.match!.teams[p] ? tr(' ({0}队)', game.rules.map.match!.teams[p]) : '',
-              countryName(game.rules.map.match!.countries[p]!),
-            ),
-            String(p),
-          ),
-      ),
-    )
+    this.views = ''
     update('mapTitle', mapTitle(game.entry))
     element('mapTitle').title = mapTitle(game.entry)
     const layers = game.data.packs
@@ -139,12 +126,36 @@ export class Panel {
         g.product(job.type)
     }
   }
+  private views = ''
   private lastSeat = ''
   private authority = ''
   sync() {
     const g = this.game,
       h = g.budget
-    const seat = String(g.player)
+    const views = g.perspectives
+    if (this.views !== views.join()) {
+      this.views = views.join()
+      select('seat').replaceChildren(
+        ...views.map(
+          (p) =>
+            new Option(
+              p === 0
+                ? tr('全局视野')
+                : tr(
+                    '玩家 {0}{1} · {2}',
+                    p,
+                    g.rules.map.match!.teams[p] ? tr(' ({0}队)', g.rules.map.match!.teams[p]) : '',
+                    g.online?.start.room.seats[p - 1]?.user ??
+                      countryName(g.rules.map.match!.countries[p]!),
+                  ),
+              String(p),
+            ),
+        ),
+      )
+      select('seat').disabled = views.length === 1
+      this.lastSeat = ''
+    }
+    const seat = String(g.focus)
     if (this.lastSeat !== seat) {
       this.lastSeat = seat
       document.documentElement.style.setProperty('--accent', g.colors[g.player]!)
@@ -154,7 +165,8 @@ export class Panel {
     const authority = [g.observer, g.match.ended, g.auto].join('/')
     if (this.authority !== authority) {
       this.authority = authority
-      button('bot').disabled = g.observer || g.match.ended || g.match.strategies[0] === 'manual'
+      button('bot').disabled =
+        !!g.online || g.observer || g.match.ended || g.match.strategies[0] === 'manual'
       button('bot').title = g.observer ? tr('其他位置只能由 BOT 控制') : tr('B 切换一号位托管')
       for (const id of ['sell', 'repair']) button(id).disabled = g.auto || g.match.ended
       for (const id of ['commands', 'jobs'])
@@ -171,15 +183,17 @@ export class Panel {
       'status',
       g.match.replay
         ? tr('录像视角')
-        : h.eliminated
-          ? tr('已淘汰')
-          : g.observer
-            ? tr('BOT 视角')
-            : h.low
-              ? tr('电力不足')
-              : g.auto
-                ? tr('电脑托管')
-                : tr('手动指挥'),
+        : g.observer && (g.online || g.defeated)
+          ? tr('观战中')
+          : h.eliminated
+            ? tr('已淘汰')
+            : g.observer
+              ? tr('BOT 视角')
+              : h.low
+                ? tr('电力不足')
+                : g.auto
+                  ? tr('电脑托管')
+                  : tr('手动指挥'),
     )
     update(
       'harvest',

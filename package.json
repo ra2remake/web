@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node scripts/serve.mjs"
+    "start": "node scripts/start.mjs"
   },
   "dependencies": {
     "@ra2remake/engine": "1.0.0",
@@ -23,7 +23,8 @@
     "@ra2remake/mechanics": "1.0.0",
     "@ra2remake/game": "1.0.0",
     "opencc-js": "1.4.2",
-    "@ra2remake/importer": "1.0.0"
+    "@ra2remake/importer": "1.0.0",
+    "@ra2remake/client": "1.0.0"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
@@ -31,6 +32,7 @@
   },
   "browserModules": [
     "engine",
+    "client",
     "mechanics",
     "ra2",
     "yr-mechanics",

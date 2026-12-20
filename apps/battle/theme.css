@@ -178,6 +178,8 @@ canvas {
   touch-action: none;
 }
 #notifications {
+  max-width: min(72%, 620px);
+  overflow-wrap: anywhere;
   pointer-events: none;
   position: absolute;
   left: 15px;
@@ -191,6 +193,45 @@ canvas {
     -1px -1px 1px #000,
     1px -1px 1px #000,
     -1px 1px 1px #000;
+}
+#notifications .chat {
+  color: #bcfaff;
+}
+#chatBar {
+  position: absolute;
+  left: 14px;
+  bottom: 16px;
+  z-index: 6;
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  width: min(460px, calc(100% - 28px));
+  padding: 6px;
+  background: #101b24f2;
+  border: 1px solid #60737c;
+  box-shadow: 0 4px 14px #0009;
+}
+#chatText {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  padding: 6px;
+  color: #e5f9fc;
+  background: #071013;
+  user-select: text;
+}
+#networkWait {
+  position: absolute;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--bright);
+  background: #101820ec;
+  max-width: 85%;
+  box-shadow: 0 2px 8px #000;
+  padding: 10px 20px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 #notifications .alarm {
   color: #ffa18d;
@@ -1022,4 +1063,32 @@ body {
   font-size: 13px;
   font-weight: bold;
   font-variant-numeric: tabular-nums;
+}
+
+#loadPeers,
+#networkWait {
+  max-height: 46vh;
+  overflow: auto;
+  font-size: 14px;
+}
+#networkWait {
+  pointer-events: auto;
+}
+#loading #loadPeers strong {
+  letter-spacing: 1px;
+}
+#loadPeers div,
+#networkWait div {
+  display: grid;
+  grid-template-columns: minmax(85px, 1fr) minmax(90px, 150px) 42px;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  margin: 6px;
+}
+#loading #loadPeers progress,
+#networkWait progress {
+  width: 100%;
+  height: 9px;
+  accent-color: #e5bb5a;
 }

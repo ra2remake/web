@@ -390,10 +390,12 @@ export class Controls {
     button('home').onclick = () => this.home()
     button('pause').onclick = () => {
       if (g.match.ended) return element<HTMLDialogElement>('over').showModal()
+      if (g.online) return
       g.paused = !g.paused
       panel.sync()
     }
     button('bot').onclick = () => {
+      if (g.observer || g.online) return
       if (!g.match.takeOver(g.player, !g.auto)) return say(tr('其他位置由 BOT 控制'), true)
       g.drafts.finish()
       say(g.auto ? tr('电脑接管指挥') : tr('切换为手动指挥'))
@@ -445,6 +447,11 @@ export class Controls {
       return
     }
     if (e.repeat) return
+    if (g.online && e.key === 'Enter') {
+      e.preventDefault()
+      button('networkChat').click()
+      return
+    }
     if (/^\d$/.test(key)) {
       if (e.ctrlKey)
         g.groups.set(

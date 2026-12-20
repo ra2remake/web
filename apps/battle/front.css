@@ -172,7 +172,7 @@ body[data-page='battle'] #front {
 .menuButtons {
   display: grid;
   width: 100%;
-  gap: clamp(12px, 2.1dvh, 30px);
+  gap: clamp(8px, 1.5dvh, 22px);
 }
 .shell .launch {
   background: var(--button-rest, linear-gradient(#be390d, #6b0a03 53%, #9c2504)) center / 100% 100%
@@ -330,7 +330,8 @@ button.warning {
     inset 0 0 0 1px #8f1002;
   transform: rotate(45deg);
 }
-.consoleTitle button[data-close] {
+.consoleTitle button[data-close],
+#network #netClose {
   font: 22px/1 Arial;
   padding: 2px 9px;
 }
@@ -402,6 +403,141 @@ button.warning {
   flex: 1;
   height: 1px;
   background: linear-gradient(90deg, #bc8c43, transparent);
+}
+/* Multiplayer uses the skirmish's native map picker inside this dialog. */
+#network {
+  width: min(940px, 96vw);
+  overflow-wrap: anywhere;
+}
+#network:has(#netLogin:not([hidden])) {
+  width: min(505px, 96vw);
+}
+#netIdentity {
+  max-width: 48%;
+  color: var(--light);
+}
+.netBody {
+  background:
+    linear-gradient(#0d1015dc, #0a0e11ed),
+    var(--lobby-art, linear-gradient(135deg, #38241c, #171c20)) center/cover;
+  padding: 16px 16px 10px;
+}
+#netLogin {
+  padding: 20px 24px;
+  display: grid;
+  gap: 18px;
+  border: 1px solid #646965;
+  box-shadow: var(--edge);
+}
+#netLogin label {
+  display: grid;
+  gap: 6px;
+  color: var(--light);
+}
+#network input {
+  padding: 7px 10px;
+  user-select: text;
+}
+#network select {
+  height: 32px;
+}
+#network button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+#network small,
+#roomMods {
+  font-size: 13px;
+  color: #acbabf;
+  line-height: 1.6;
+}
+#netStatus {
+  min-height: 1.5em;
+  margin-top: 9px;
+  color: var(--gold);
+}
+.netRow,
+#netList article {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.netRow input {
+  flex: 1 1 145px;
+}
+#netList article {
+  border-left: 4px solid #696a66;
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  background: linear-gradient(115deg, #243137, #141a1d);
+}
+#netList article > div:first-child {
+  flex: 1 1 165px;
+}
+#netList strong {
+  display: block;
+  color: var(--light);
+  font-size: 16px;
+}
+#netList {
+  height: clamp(210px, 48dvh, 465px);
+  margin-top: 16px;
+  overflow: auto;
+}
+#netList article > div:last-child {
+  display: grid;
+  gap: 6px;
+}
+#netList p {
+  padding: 10dvh 6px;
+  text-align: center;
+  color: #b6c2c8;
+}
+#netList em {
+  display: block;
+  color: #ffae8c;
+  font-style: normal;
+}
+.netChannel {
+  display: flex;
+  flex-direction: column;
+  background: var(--instrument);
+  box-shadow: var(--edge);
+  padding: 12px;
+}
+.netChannel h3 {
+  font-size: 15px;
+  color: var(--gold);
+  margin: 0 0 4px;
+}
+#netLog {
+  flex: 1;
+  overflow: auto;
+  user-select: text;
+  min-height: 80px;
+}
+#netLog > div {
+  padding: 3px 0;
+  color: #d8e8db;
+}
+.netActions {
+  justify-content: space-between;
+}
+#roomChat {
+  gap: 5px;
+  background: none;
+}
+#roomChat input {
+  flex-basis: 80px;
+}
+@media (max-width: 740px) {
+  .netBody {
+    padding: 8px;
+  }
+  #netList article > div:last-child {
+    width: 100%;
+  }
 }
 .setupGrid {
   display: grid;
@@ -1189,4 +1325,249 @@ button.warning {
 
 .modRow.unavailable small {
   color: #ffc579;
+}
+
+/* Room controls and confirmation share one sheet, with an independently scrollable roster. */
+#network:has(#netRoom:not([hidden])) {
+  width: min(1240px, 98vw);
+}
+#network:has(#netRoom:not([hidden])) .netBody {
+  padding: 6px 10px;
+}
+#network #netRoom {
+  padding: 7px 10px;
+}
+#netStatus:empty {
+  display: none;
+}
+#network .roomHeading,
+#netPolicies,
+#roomEdition label,
+#netPolicies label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#roomTitle {
+  margin: 0;
+  max-width: 40%;
+}
+#roomEdition {
+  margin-left: auto;
+}
+#netRequirements {
+  margin: 3px 0 7px;
+  font-size: 12px;
+  color: #bdcaca;
+}
+#roomMods {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#roomBoard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(276px, 29%);
+  gap: 10px;
+  height: min(770px, calc(94dvh - 196px));
+  grid-template-rows: minmax(0, 1fr);
+  overflow: auto;
+  min-height: 245px;
+}
+#roomMain {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+#roomMap {
+  min-height: 0;
+  overflow: auto;
+}
+#roomMap .mapSelect {
+  padding: 9px;
+  gap: 6px;
+  min-height: 100%;
+  height: 100%;
+  overflow: auto;
+}
+#roomMap #preview {
+  width: min(23vh, 215px);
+  pointer-events: none;
+}
+#roomMap #previewNote:not(.editionNotice) {
+  display: none;
+}
+#roomMap.locked .mapFilter,
+#roomMap.locked #pages,
+#roomMap.locked #list {
+  display: none;
+}
+#roomMap.locked #preview {
+  width: min(100%, 32vh, 300px);
+}
+#roomMap #list {
+  max-height: 26vh;
+}
+#rosterBox {
+  min-height: 128px;
+  flex: 2 1 220px;
+  max-height: 38vh;
+  overflow: auto;
+  background: #10181c;
+  box-shadow: var(--edge);
+}
+.netSeat {
+  display: grid;
+  grid-template-columns: 21px minmax(112px, 1.45fr) minmax(97px, 1.15fr) minmax(82px, 1fr) minmax(
+      60px,
+      0.85fr
+    ) minmax(51px, 0.65fr) minmax(72px, 0.92fr);
+  gap: 6px;
+  align-items: center;
+  min-width: 575px;
+  padding: 3px 6px;
+  border-left: 4px solid transparent;
+  font-size: 13px;
+  text-align: center;
+}
+.netColumns {
+  position: sticky;
+  top: 0;
+  background: #293338;
+  color: #b8c5ca;
+  z-index: 1;
+  padding-block: 5px;
+}
+#roomSeats .mine {
+  background: linear-gradient(90deg, #4a4325aa, #34352166);
+}
+#roomSeats .ready {
+  color: #87eca1;
+}
+#roomSeats select,
+#network .netSeat button {
+  min-width: 0;
+  width: 100%;
+  height: 29px;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+#roomSeats .color {
+  border-left: 8px solid;
+}
+#roomSeats select:disabled {
+  opacity: 0.85;
+  color: #dbe1e2;
+  background: #162228;
+}
+#netAudience {
+  padding: 2px 7px;
+  font-size: 13px;
+  color: #adbfce;
+}
+#watchers {
+  flex: 1;
+  overflow: auto;
+  max-height: 40px;
+}
+#netPolicies {
+  font-size: 13px;
+  gap: 10px 18px;
+  color: #f2d79c;
+}
+#netPolicies label {
+  gap: 5px;
+}
+#roomRules .rules {
+  padding: 9px;
+}
+#roomRules .rules h2 {
+  display: none;
+}
+#roomRules .numbers label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+#roomRules .numbers input {
+  flex: 1;
+  min-width: 57px;
+  font-size: 13px;
+  padding: 4px;
+}
+#roomRules .checks {
+  gap: 5px 14px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+#roomRules .checks label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#roomRules input[type='checkbox'],
+#netPolicies input[type='checkbox'] {
+  padding: 0;
+}
+#roomRules.locked,
+#roomEdition.locked,
+#netPolicies.locked {
+  opacity: 0.87;
+}
+#roomMain .netChannel {
+  min-height: 100px;
+  flex: 1 1 125px;
+  padding: 6px 9px;
+}
+.netChannel #netLog {
+  min-height: 32px;
+  font-size: 13px;
+}
+.netChannel h3 {
+  display: none;
+}
+#roomChat input {
+  height: 30px;
+}
+#network .netActions {
+  justify-content: flex-end;
+  padding-top: 7px;
+  border-top: 1px solid #53574d;
+  margin-top: 7px;
+}
+#netLeave {
+  margin-right: auto;
+}
+#phaseHint {
+  color: #c1ced1;
+  font-size: 14px;
+}
+.confirming #phaseHint {
+  color: var(--gold);
+  font-weight: bold;
+}
+#findFilms {
+  margin-top: 8px;
+}
+@media (max-width: 990px) {
+  #roomBoard {
+    display: block;
+  }
+  #roomMain {
+    margin-bottom: 10px;
+  }
+  #roomRules .numbers {
+    grid-template-columns: 1fr 1fr;
+  }
+  #roomMap .mapSelect {
+    min-height: 0;
+    height: auto;
+  }
 }

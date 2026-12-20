@@ -1,33 +1,25 @@
-import { readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-
-const root = fileURLToPath(new URL('../', import.meta.url))
-let port = Number(process.env.PORT ?? 4173)
+import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
-// Bootstrap from the sibling's declared npm identity, even after a folder rename.
-const base = resolve(root, '..')
-const sibling = readdirSync(base, { withFileTypes: true }).find((entry) => {
-  if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.')) return false
-  try {
-    return (
-      JSON.parse(readFileSync(resolve(base, entry.name, 'package.json'), 'utf8')).name ===
-      '@ra2remake/game'
-    )
-  } catch {
-    return false
-  }
-})
-const registry = await (sibling
-  ? import(pathToFileURL(resolve(base, sibling.name, 'dist/packages.js')).href)
-  : import('@ra2remake/game/packages.js'))
+import { root, base, siblings } from './siblings.mjs'
+
+let port = Number(process.env.PORT ?? 4173)
+const engine = siblings().get('@ra2remake/engine')
+const bootstrap = await (engine
+  ? import(pathToFileURL(resolve(engine, 'dist/apps/headless/packages.js')).href)
+  : import('@ra2remake/engine/apps/headless/packages.js'))
+bootstrap.registerPackages(bootstrap.scanPackages(base))
+const registry = await import('@ra2remake/game/packages.js')
 const { registerPackages, packageFile, refreshPackages } = registry
 registerPackages()
 const { handleImport } = await import('@ra2remake/importer/http.mjs')
 const { createBattleHost } = await import('../dist/apps/import/host.js')
 const resolveModule = createRequire(import.meta.url).resolve
+const hashes = createRequire(resolveModule('@ra2remake/engine/apps/play.js')).resolve(
+  '@noble/hashes/sha2.js',
+)
 const packages = new Set(JSON.parse(readFileSync(resolve(root, 'package.json'))).browserModules)
 let battle
 const { editorHost } = await import('./editors.mjs')
@@ -80,7 +72,7 @@ const server = createServer((req, res) => {
       const { mime, data } = battle(new URL(req.url, 'http://127.0.0.1'))
       res.writeHead(200, {
         'Content-Type': mime,
-        'Content-Encoding': 'gzip',
+        ...(url === '/battle/music' ? {} : { 'Content-Encoding': 'gzip' }),
         'Content-Length': data.byteLength,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
@@ -122,8 +114,7 @@ const server = createServer((req, res) => {
       file = packageFile('@ra2remake/' + mod[1] + '/' + mod[2])
     if (/^\/dist\/apps\/(?:(battle|web)\/[a-z0-9-]+|scene)\.js$/.test(url))
       file = resolve(root, url.slice(1))
-    if (/^\/vendor\/[a-zA-Z0-9_-]+\.js$/.test(url))
-      file = resolve(resolveModule('@noble/hashes/sha2.js'), '../esm', url.slice(8))
+    if (/^\/vendor\/[a-zA-Z0-9_-]+\.js$/.test(url)) file = resolve(hashes, '../esm', url.slice(8))
     if (file) return send(res, 'text/javascript', readFileSync(file))
   } catch {
     // Do not disclose filesystem paths.

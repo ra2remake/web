@@ -1,5 +1,5 @@
 import { installed, scope } from '@ra2remake/game/packages.js'
-import { createRequire } from 'node:module'
+import { missingDependencies } from '@ra2remake/engine/apps/headless/packages.js'
 import { existsSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { check } from '@ra2remake/engine/packages/contracts/data.js'
@@ -125,18 +125,7 @@ export function discover(root = modRoot, packages = installed) {
       catalog([pack])
       programs(pack.id, pack.definitions?.controllers)
       check(!mods.has(pack.id), 'DUPLICATE_ID ' + pack.id)
-      const require = createRequire(resolve(path, 'package.json'))
-      const missing =
-        pkg?.dependencies.filter((dep) => {
-          if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(dep)) return true
-          if (packages.has(dep)) return false
-          try {
-            require.resolve(dep)
-            return false
-          } catch {
-            return !require.resolve.paths(dep)?.some((d) => existsSync(resolve(d, dep, 'package.json')))
-          }
-        }) ?? []
+      const missing = pkg ? missingDependencies(pkg, packages) : []
       if (missing.length) {
         unavailable[pack.id] = missing
         warnings.push(pack.id + ' · DEPENDENCY_MISSING ' + missing.join(', '))

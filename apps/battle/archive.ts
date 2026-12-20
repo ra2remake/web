@@ -47,7 +47,7 @@ export function archiveError(error: unknown) {
     })
     .join('\n')
 }
-function download(kind: Kind, name: string, text: string) {
+export function download(kind: Kind, name: string, text: string) {
   const link = document.createElement('a')
   const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }))
   link.href = url
@@ -132,7 +132,8 @@ export class LibraryPanel {
           e.preventDefault()
           e.stopImmediatePropagation()
           if (e.repeat) return
-          if (e.key === 'F8') this.open()
+          if (this.current()?.game.online) button('serverSave').click()
+          else if (e.key === 'F8') this.open()
           else if (this.current()?.game.match.replay || this.current()?.game.match.ended)
             this.open('replay')
           else void this.write('save', 'quick')
@@ -264,7 +265,14 @@ export class LibraryPanel {
   }
   async write(kind: Kind, mode: 'quick' | 'auto' | 'manual' = 'manual') {
     const live = this.current()
-    if (!live || live.game.match.replay || this.busy || (this.saving && mode !== 'auto')) return
+    if (
+      !live ||
+      live.game.online ||
+      live.game.match.replay ||
+      this.busy ||
+      (this.saving && mode !== 'auto')
+    )
+      return
     const { game, launch, land } = live
     const customName = mode === 'manual' && input('archiveName').value.trim()
     const label =

@@ -1,4 +1,5 @@
-import { matchBots, controllers, type BotModule } from '@ra2remake/game/apps/controllers.js'
+import { matchBots } from '@ra2remake/mechanics/apps/bot-catalog.js'
+import type { BotModule } from '@ra2remake/game/apps/controllers.js'
 import { mapEnabled } from '@ra2remake/game/apps/maps.js'
 import { bindImports } from './imports.js'
 import { SpriteLayer } from './sprite-layer.js'
@@ -22,6 +23,9 @@ import { Soundtrack } from './audio.js'
 import { Mixer, preview, stopPreview, unlockAudio } from './mixer.js'
 import { Client, button, playbackRate, clock, element, countryName, select, say } from './client.js'
 import type { Entry } from './client.js'
+import { OnlinePanel } from './online.js'
+import type { OnlineLobby } from '@ra2remake/view/apps/online.js'
+import type { Start } from '@ra2remake/client/index.js'
 import { Lobby } from './lobby.js'
 import type { Setup } from './lobby.js'
 import { Panel } from './panel.js'
@@ -38,6 +42,7 @@ let profile: Profile
 let menu: Media
 let lobby: Lobby | undefined
 let archive: LibraryPanel
+let online: OnlinePanel | undefined
 let active:
   | {
       media: Media
@@ -47,6 +52,7 @@ let active:
       scene: Scene
       mixer: Mixer
       launch: Launch
+      tick: number
       playback: ReturnType<typeof bindPlayback>
     }
   | undefined
@@ -70,29 +76,58 @@ export function failure(error: unknown) {
   button('retry').hidden = !lobby
   button('failedMenu').hidden = !menu
 }
+function dispose() {
+  active?.controls.close()
+  active?.scene.close()
+  active?.game.close()
+  active?.mixer.reset()
+  active?.game.sprites.clear()
+  active?.game.ground.clear()
+  active = undefined
+}
+function exitOnline() {
+  if (active?.game.online) {
+    for (const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) d.close()
+    dispose()
+    delete document.body.dataset.ready
+    delete document.body.dataset.mapHash
+  }
+  front()
+}
 async function start(
   { params, entry, seed, auto, catalog, plan, media, colors, strategies }: Setup,
   review?: string,
   file?: Archive,
+  network?: { session: OnlineLobby; start: Start },
 ) {
   const page = document.body.dataset.page ?? 'front'
   if (profile.options.volume && navigator.userActivation?.isActive) unlockAudio()
   delete document.body.dataset.failure
   delete document.body.dataset.ready
   button('failedMenu').hidden = true
+  load.querySelector('h1')!.textContent = network?.start.room.name ?? tr('遭遇战')
   load.hidden = false
   button('retry').hidden = true
   element('loadStatus').textContent = tr('准备战场 · {0}', mapTitle(entry))
   progress.value = 1
   try {
+    const loaded = () => {
+      progress.value++
+      if (network && network.session.room?.id === network.start.room.id)
+        network.session.connection.send({
+          type: 'progress',
+          room: network.start.room.id,
+          progress: progress.value * 20,
+        })
+    }
     const get = async (key: string) => {
       const response = await fetchLocal('/battle/' + key + '?' + params)
-      progress.value++
+      loaded()
       return response
     }
     const [recipe, terrain, actors] = await Promise.all([
       fetchLocal('/battle/start?recipe=1&' + params).then((r) => {
-        progress.value++
+        loaded()
         return r.json() as Promise<Recipe>
       }),
       get('ground').then((r) => r.arrayBuffer()),
@@ -102,14 +137,19 @@ async function start(
     if (review !== undefined) colors = [...teamColors]
     const lighting = review === undefined ? result.landscape.lighting : undefined
     const types = matchBots(media.catalog.bots ?? [], plan.enabled, file?.bots, entry.controllers)
-    const modules = new Map<string, BotModule>()
-    if (file?.kind !== 'replay') {
+    let bots
+    if (!network && file?.kind !== 'replay') {
+      const modules = new Map<string, BotModule>()
       const ids = file?.bots ?? strategies ?? [types[0]?.id]
       for (const { id, folder } of types)
         if (folder && ids.includes(id) && !modules.has(folder)) {
           const url = '/modules/' + folder + '/bots.js'
           modules.set(folder, await import(url))
         }
+      if (modules.size || types.some((t) => t.program)) {
+        const { controllers } = await import('@ra2remake/game/apps/controllers.js')
+        bots = controllers(types, (folder) => modules.get(folder))
+      }
     }
     const game = new Client(
       entry,
@@ -120,10 +160,9 @@ async function start(
       auto,
       {
         ...(file ? { file } : strategies ? { strategies } : {}),
-        ...(modules.size || (file?.kind !== 'replay' && types.some((t) => t.program))
-          ? { controllers: controllers(types, (folder) => modules.get(folder)) }
-          : {}),
+        ...(bots ? { controllers: bots } : {}),
       },
+      network?.session.connection.bind(network.start, result.packs, result.id),
     )
     document.body.dataset.mapHash = entry.hash
     document.body.dataset.page = 'battle'
@@ -136,12 +175,13 @@ async function start(
       document.body.dataset.ready = 'yes'
       return
     }
-    active?.controls.close()
-    active?.scene.close()
-    active?.game.close()
-    active?.mixer.reset()
-    active?.game.sprites.clear()
-    active?.game.ground.clear()
+    dispose()
+    for (const id of ['config', 'speed', 'files', 'pause']) element(id).hidden = !!network
+    for (const id of ['networkChat', 'serverSave']) element(id).hidden = !network
+    select('seat').disabled = game.perspectives.length === 1
+    button('menu').textContent = network ? tr('离开房间') : tr('菜单')
+    button('menu').title = network ? tr('离开房间') : tr('返回主菜单，暂停当前对局')
+    button('again').textContent = network ? tr('返回房间列表') : tr('新遭遇战')
     stopPreview()
     applyOptions(game)
     const speed = params.get('initialSpeed')
@@ -182,13 +222,23 @@ async function start(
       () => report(game),
     )
     const launch = describe(entry, plan.enabled, params, colors)
-    active = { game, panel, scene, controls, media, mixer, launch, playback }
-    select('seat').onchange = () => {
-      game.switchTo(Number(select('seat').value))
+    active = { game, panel, scene, controls, media, mixer, launch, playback, tick: game.time }
+    const refreshView = () => {
       mixer.reset()
-      scene.land.focus(game.home)
+      if (game.focus) scene.land.focus(game.home)
       panel.sync()
       scene.draw()
+    }
+    if (game.online) {
+      const installView = game.online.onView
+      game.online.onView = () => {
+        installView()
+        refreshView()
+      }
+    }
+    select('seat').onchange = () => {
+      game.switchTo(Number(select('seat').value))
+      if (!game.online) refreshView()
     }
     button('help').onclick = () => {
       const field = element<HTMLTextAreaElement>('matchNotes')
@@ -217,15 +267,17 @@ async function start(
           game.match.presentationChanged ? tr(' · 表现资源有变化') : '',
         ),
       )
+    else if (game.online) say(tr('联机对战 · 按回车键进行全场聊天'))
     else if (game.auto) say(tr('已启用电脑托管 · B 切换手动'))
     else say(tr('基地车已选中 · 按 D 展开基地'))
     panel.sync()
     scene.draw()
     previous = performance.now()
+    if (game.online) network!.session.connection.ready(game.online)
     document.body.dataset.ready = 'yes'
     return active
   } catch (error) {
-    if (file) {
+    if (file || network) {
       document.body.dataset.page = page
       if (active) document.body.dataset.ready = 'yes'
       load.hidden = true
@@ -266,7 +318,8 @@ export function report(game: Client) {
     const team = game.rules.map.match!.teams[player]
     const name = row.insertCell()
     name.style.borderLeftColor = game.colors[player]!
-    name.textContent = player + ' · ' + countryName(b.country)
+    name.textContent =
+      (game.online?.start.room.seats[player - 1]?.user ?? player) + ' · ' + countryName(b.country)
     if (won) {
       row.className = 'victor'
       const mark = document.createElement('strong')
@@ -278,7 +331,8 @@ export function report(game: Client) {
       row.insertCell().textContent = value.toLocaleString(language)
   }
   box.append(summary, table)
-  button('resultFilm').hidden = !!game.match.replay
+  button('resultFilm').hidden = !!game.match.replay || !!game.online
+  if (game.online) button('pause').hidden = false
   element('autoResult').textContent = ''
   element<HTMLDialogElement>('over').showModal()
 }
@@ -293,8 +347,8 @@ export function frame(at: number) {
   ) {
     const { game, panel, scene, controls } = active
     controls.scroll(elapsed)
-    const tick = game.time
-    if (!game.paused && !game.match.ended && !document.hidden) {
+    const tick = game.online ? active.tick : game.time
+    if (!game.online && !game.paused && !game.match.ended && !document.hidden) {
       const rate = playbackRate(game.rules.tickRate, Number(select('speed').value))
       timeline.advance(elapsed, rate, () => {
         try {
@@ -307,9 +361,19 @@ export function frame(at: number) {
         return !game.match.ended
       })
     }
-    if (game.time !== tick || game.tool !== 'select' || game.selected.size !== 0) panel.sync()
+    if (
+      game.time !== tick ||
+      (game.online && game.focus !== Number(select('seat').value)) ||
+      game.tool !== 'select' ||
+      game.selected.size !== 0
+    )
+      panel.sync()
+    active.tick = game.time
     active.playback?.sync()
-    scene.draw(game.match.ended || game.paused ? 1 : timeline.fraction)
+    const fraction = game.online
+      ? Math.max(0, Math.min(1, ((at - game.lastFrame) * game.online.start.rate) / 1000))
+      : timeline.fraction
+    scene.draw(game.match.ended || game.paused ? 1 : fraction)
     controls.cursor()
     if (game.match.ended && game.match.replay && !game.paused) {
       game.paused = true
@@ -318,7 +382,7 @@ export function frame(at: number) {
     if (game.match.ended && !game.match.replay && !reported) {
       reported = true
       report(game)
-      void archive.write('replay', 'auto')
+      if (!game.online) void archive.write('replay', 'auto')
     }
   }
   requestAnimationFrame(frame)
@@ -429,23 +493,24 @@ export async function boot() {
                 maps.filter((m) => mapEnabled(m, profile.plan)).length.toLocaleString(language),
               ))
   }
+  const openFile = async (file: Archive) => {
+    const catalog = available(data, profile)
+    const { plan, entry, params } = resolveRecord(file, maps, catalog)
+    const media = new Media(data, plan)
+    params.set('mods', media.ids.join(','))
+    const colors = file.launch.colors.length
+      ? [...file.launch.colors]
+      : teamColors.slice(0, file.bots.length + 1)
+    pending = start(
+      { entry, plan, catalog, params, colors, media, auto: file.auto, seed: file.seed },
+      undefined,
+      file,
+    )
+    await pending
+  }
   archive = new LibraryPanel(
     () => (active ? { game: active.game, launch: active.launch, land: active.scene.land } : undefined),
-    async (file) => {
-      const catalog = available(data, profile)
-      const { plan, entry, params } = resolveRecord(file, maps, catalog)
-      const media = new Media(data, plan)
-      params.set('mods', media.ids.join(','))
-      const colors = file.launch.colors.length
-        ? [...file.launch.colors]
-        : teamColors.slice(0, file.bots.length + 1)
-      pending = start(
-        { entry, plan, catalog, params, colors, media, auto: file.auto, seed: file.seed },
-        undefined,
-        file,
-      )
-      await pending
-    },
+    openFile,
   )
   refresh(saved.warning)
   bindImports()
@@ -484,7 +549,27 @@ export async function boot() {
     soundtrack.apply(inGame ? active!.media : menu, profile.options, !inGame)
     if (lobby?.dialog.open && warning) element('error').textContent = warning
   })
-  if (maps.length) lobby = new Lobby(maps, data, profile, query, launch)
+  if (maps.length) {
+    lobby = new Lobby(maps, data, profile, query, launch)
+    online = new OnlinePanel(
+      data,
+      maps,
+      lobby,
+      async (session, message) => {
+        const catalog = available(data, profile)
+        const selected = session.selection(message, catalog)
+        const media = new Media(data, selected.plan)
+        selected.params.set('mods', media.ids.join(','))
+        pending = start({ ...selected, catalog, media, auto: false, seed: 0 }, undefined, undefined, {
+          session,
+          start: message,
+        })
+        await pending
+      },
+      exitOnline,
+      openFile,
+    )
+  }
   for (const b of document.querySelectorAll<HTMLButtonElement>('dialog [data-close]'))
     b.onclick = () => b.closest('dialog')!.close()
   button('openReview').onclick = () => {
@@ -497,9 +582,13 @@ export async function boot() {
   button('skirmish').onclick = button('config').onclick = () => lobby?.open()
   button('again').onclick = () => {
     element<HTMLDialogElement>('over').close()
-    lobby?.open()
+    if (active?.game.online) online?.leave()
+    else lobby?.open()
   }
-  button('menu').onclick = button('failedMenu').onclick = front
+  button('menu').onclick = button('failedMenu').onclick = () => {
+    if (active?.game.online) online?.leave()
+    else front()
+  }
   button('resume').onclick = resume
   button('retry').onclick = () => {
     front()
@@ -510,6 +599,7 @@ export async function boot() {
   if (query.has('show')) {
     const sheet = query.get('show')
     if (sheet === 'lobby') lobby?.open()
+    if (sheet === 'online') button('online').click()
     if (sheet === 'imports' || sheet === 'basic' || sheet === 'manage' || sheet === 'shortcuts')
       prefs.open(profile, sheet)
     if (sheet === 'resources') menu.details()

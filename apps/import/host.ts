@@ -1,3 +1,5 @@
+import { modRef } from '@ra2remake/engine/apps/network.js'
+import { installed, scope } from '@ra2remake/game/packages.js'
 import { mapNames, unitNames } from './captions.js'
 import { programs } from '@ra2remake/game/apps/programs.js'
 import { resolveEvents } from '@ra2remake/mechanics/apps/rules/world.js'
@@ -92,6 +94,16 @@ function readyHost() {
     )
   const catalog: BattleCatalog = {
     available: true,
+    networkMods: [
+      ...[arsenal.core, arsenal.ra2, arsenal.yrCore, arsenal.yr].map((pack) => ({
+        pack,
+        folder: slug(pack.id),
+      })),
+      ...local.mods.values(),
+    ].flatMap(({ pack, folder }) => {
+      const pkg = installed.get(scope + folder)
+      return pkg && !local.unavailable[pack.id] ? [modRef(pack, pkg.network)] : []
+    }),
     bots: [
       ...local.bots,
       ...[
@@ -129,9 +141,12 @@ function readyHost() {
       cache.set(key, found)
       return found
     }
-    const result = gzipSync(load(), {
-      level: key.startsWith('music:') || key.startsWith('panel:') ? 0 : 2,
-    })
+    // A media element requests identity encoding when streaming a WAV.
+    const result = key.startsWith('music:')
+      ? load()
+      : gzipSync(load(), {
+          level: key.startsWith('panel:') ? 0 : 2,
+        })
     cachedBytes += result.length
     while (cache.size && (cache.size >= 128 || cachedBytes > 128 * 1024 * 1024)) {
       const oldest = cache.keys().next().value!

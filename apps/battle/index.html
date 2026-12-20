@@ -9,7 +9,20 @@
     <link rel="stylesheet" href="/archive.css" />
     <link rel="icon" href="data:," />
     <script type="importmap">
-      { "imports": { "@ra2remake/engine/":"/modules/engine/","@ra2remake/mechanics/":"/modules/mechanics/","@ra2remake/ra2/":"/modules/ra2/","@ra2remake/yr-mechanics/":"/modules/yr-mechanics/","@ra2remake/yr/":"/modules/yr/","@ra2remake/game/":"/modules/game/","@ra2remake/view/":"/modules/view/", "@noble/hashes/crypto": "/vendor/crypto.js", "@noble/hashes/": "/vendor/" } }
+      {
+        "imports": {
+          "@ra2remake/engine/": "/modules/engine/",
+          "@ra2remake/client/": "/modules/client/",
+          "@ra2remake/mechanics/": "/modules/mechanics/",
+          "@ra2remake/ra2/": "/modules/ra2/",
+          "@ra2remake/yr-mechanics/": "/modules/yr-mechanics/",
+          "@ra2remake/yr/": "/modules/yr/",
+          "@ra2remake/game/": "/modules/game/",
+          "@ra2remake/view/": "/modules/view/",
+          "@noble/hashes/crypto": "/vendor/crypto.js",
+          "@noble/hashes/": "/vendor/"
+        }
+      }
     </script>
   </head>
   <body data-page="front">
@@ -29,6 +42,7 @@
           <div class="vents" aria-hidden="true"></div>
           <div class="menuButtons">
             <button id="resume" class="launch" hidden>返回战场</button>
+            <button id="online" class="launch" disabled>联机对战</button>
             <button id="skirmish" class="launch" disabled>遭遇战</button>
             <button id="library" class="launch">存档与录像</button>
             <button id="preferences" class="launch" disabled>设置</button>
@@ -47,6 +61,8 @@
     <header>
       <button id="menu" title="返回主菜单，暂停当前对局">菜单</button>
       <button id="files" title="存档、读档与录像 F8">存档</button>
+      <button id="networkChat" hidden>聊天</button>
+      <button id="serverSave" hidden>联机存档</button>
       <button id="config" title="新建遭遇战">遭遇战</button>
       <button id="treeButton" title="查看科技树与前置条件 O">科技树</button>
       <button id="help" title="操作说明与本局信息 F1">指令</button>
@@ -86,6 +102,16 @@
         <canvas id="field" tabindex="0" aria-label="战场"></canvas>
         <div id="superClocks" aria-label="全场超级武器充能"></div>
         <div id="notifications" role="status"></div>
+        <form id="chatBar" hidden>
+          <input
+            id="chatText"
+            maxlength="240"
+            autocomplete="off"
+            aria-label="全场聊天"
+            placeholder="回车发送，Esc 取消"
+          /><button>发送</button>
+        </form>
+        <div id="networkWait" role="status" hidden></div>
         <button id="battleAlert" class="warning" hidden></button>
         <div id="planStatus" role="status" hidden></div>
         <div id="paused" hidden>已暂停</div>
@@ -139,6 +165,97 @@
         <div id="baseLine"><span id="harvest">采集 0</span><span id="kills">击毁 0</span></div>
       </aside>
     </main>
+    <dialog id="network" class="shell console" aria-labelledby="netTitle">
+      <div class="consoleTitle">
+        <h1 id="netTitle">联机对战</h1>
+        <span id="netIdentity"></span><button type="button" id="netClose" aria-label="关闭">×</button>
+      </div>
+      <div class="netBody">
+        <form id="netLogin" class="netLogin">
+          <label
+            >服务器地址<input id="netAddress" autocapitalize="none" spellcheck="false" required
+          /></label>
+          <label>用户名<input id="netName" maxlength="32" autocomplete="nickname" required /></label>
+          <button id="netConnect" class="launch">连接</button>
+          <small>仅用于可信网络。用户名用来查找联机存档与录像，没有密码保护。</small>
+        </form>
+        <section id="netBrowser" hidden>
+          <div class="netRow">
+            <input id="roomName" maxlength="48" placeholder="房间名称" aria-label="房间名称" />
+            <button id="netCreate" class="launch">创建房间</button>
+            <button id="netRefresh">刷新</button>
+            <button id="netHistory">我的存档与录像</button>
+            <button id="netPublic">公开录像</button>
+            <button id="lastFilm" hidden>下载本局录像</button>
+          </div>
+          <form id="findFilms" class="netRow" hidden>
+            <input id="queryFilm" maxlength="128" placeholder="按房间、地图或用户名搜索" /><button>
+              搜索录像</button
+            ><button type="button" id="prevFilm">上一页</button
+            ><button type="button" id="nextFilm">下一页</button>
+          </form>
+          <div id="netList"></div>
+        </section>
+        <section id="netRoom" hidden>
+          <div class="roomHeading">
+            <h2 id="roomTitle"></h2>
+            <div id="roomInfo"></div>
+            <div id="roomEdition"></div>
+          </div>
+          <details id="netRequirements">
+            <summary id="roomMods"></summary>
+            <div id="requiredList"></div>
+          </details>
+          <div id="roomBoard">
+            <div id="roomMain">
+              <div id="rosterBox">
+                <div class="netSeat netColumns">
+                  <span>#</span><span>控制</span><span>国家</span><span>颜色</span><span>队伍</span
+                  ><span>位置</span><span>状态</span>
+                </div>
+                <div id="roomSeats"></div>
+              </div>
+              <div class="netRow" id="netAudience">
+                <b id="watchCount"></b><span id="watchers"></span
+                ><button id="watchSeat">进入观战席</button>
+              </div>
+              <div id="netPolicies">
+                <label
+                  >观战席<select id="spectators">
+                    <option value="follow">跟随玩家</option>
+                    <option value="all">全局视野</option>
+                    <option value="off">禁用观战</option>
+                  </select></label
+                >
+                <label title="关闭后仅在对局结束时提供下载"
+                  ><input type="checkbox" id="publicReplay" />公开录像</label
+                >
+              </div>
+              <div id="roomRules"></div>
+              <div class="netChannel">
+                <h3>全场聊天</h3>
+                <div id="netLog" role="log"></div>
+                <form id="roomChat" class="netRow">
+                  <input id="roomText" autocomplete="off" maxlength="240" aria-label="全场聊天" /><button>
+                    发送
+                  </button>
+                </form>
+              </div>
+            </div>
+            <div id="roomMap"></div>
+          </div>
+          <div class="netRow netActions">
+            <button id="netLeave">离开房间</button>
+            <span id="phaseHint"></span>
+            <button id="netReady">准备就绪</button>
+            <button class="launch" id="netStart">开始游戏</button>
+            <button id="netCancel" hidden>取消确认</button>
+            <button class="launch" id="netConfirm" hidden>确认规则</button>
+          </div>
+        </section>
+        <div role="status" id="netStatus"></div>
+      </div>
+    </dialog>
     <dialog class="shell console" id="lobby" aria-labelledby="lobbyTitle">
       <form id="newGame">
         <div class="consoleTitle">
@@ -268,6 +385,12 @@
               ><label><input type="checkbox" id="alwaysRadar" />雷达常开</label>
               <label><input type="checkbox" id="invincibleTech" />科技建筑无敌</label>
               <label
+                >战败后观战<select id="defeatMode">
+                  <option value="team">自己和队友</option>
+                  <option value="all">全局视野</option>
+                </select></label
+              >
+              <label
                 >初始速度<select id="initialSpeed">
                   <option value="1">1×</option>
                   <option value="2">2×</option>
@@ -354,7 +477,9 @@
           </section>
           <section>
             <h2>导入地图</h2>
-            <p>需要先导入资源。每次可选 512 张 MAP、MPR 或 YRM 地图。按内容去重，保存在本机用户地图库。</p>
+            <p>
+              需要先导入资源。每次可选 512 张 MAP、MPR 或 YRM 地图。按内容去重，保存在本机用户地图库。
+            </p>
             <button type="button" id="importMaps">导入地图</button>
             <input type="file" id="mapFiles" accept=".map,.yrm,.mpr" multiple hidden />
           </section>
@@ -513,8 +638,8 @@
       <div class="manual" id="result"></div>
       <small id="autoResult" role="status"></small>
       <div class="end">
-        <button id="resultFilm">保存录像</button><button data-close>查看战场</button
-        ><button class="primary" id="again">新遭遇战</button>
+        <button id="onlineFilm" hidden>下载本局录像</button><button id="resultFilm">保存录像</button
+        ><button data-close>查看战场</button><button class="primary" id="again">新遭遇战</button>
       </div>
     </dialog>
     <div id="loading" hidden>
@@ -522,6 +647,7 @@
         <strong>RTS LAB</strong>
         <h1>遭遇战</h1>
         <progress id="progress" max="5" value="0"></progress>
+        <div id="loadPeers" hidden></div>
         <p id="loadStatus">读取本地资源</p>
         <button id="retry" hidden>重新选图</button> <button id="failedMenu" hidden>主菜单</button>
       </div>
