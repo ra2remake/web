@@ -101,12 +101,12 @@ async function start(
     const result = buildWorld(recipe, entry, battleSettings(params), { list: catalog, plan })
     if (review !== undefined) colors = [...teamColors]
     const lighting = review === undefined ? result.landscape.lighting : undefined
-    const types = matchBots(media.catalog.bots ?? [], plan.enabled, file?.bots)
+    const types = matchBots(media.catalog.bots ?? [], plan.enabled, file?.bots, entry.controllers)
     const modules = new Map<string, BotModule>()
     if (file?.kind !== 'replay') {
       const ids = file?.bots ?? strategies ?? [types[0]?.id]
       for (const { id, folder } of types)
-        if (ids.includes(id) && !modules.has(folder)) {
+        if (folder && ids.includes(id) && !modules.has(folder)) {
           const url = '/modules/' + folder + '/bots.js'
           modules.set(folder, await import(url))
         }
@@ -120,7 +120,9 @@ async function start(
       auto,
       {
         ...(file ? { file } : strategies ? { strategies } : {}),
-        ...(modules.size ? { controllers: controllers(types, (folder) => modules.get(folder)) } : {}),
+        ...(modules.size || (file?.kind !== 'replay' && types.some((t) => t.program))
+          ? { controllers: controllers(types, (folder) => modules.get(folder)) }
+          : {}),
       },
     )
     document.body.dataset.mapHash = entry.hash
@@ -368,6 +370,33 @@ function resume() {
   previous = performance.now()
   soundtrack.apply(active.media, profile.options, false)
 }
+// Keep both tools optional. Read the current language when the button is
+// clicked, including changes made after the availability check.
+function bindEditors() {
+  const tools = [
+    ['mapEditor', 'map-editor', 'map'],
+    ['modMaker', 'mod-maker', 'mod'],
+  ] as const
+  const update = () => {
+    for (const [id, name] of tools) {
+      const b = button(id)
+      b.title = b.disabled ? tr('未安装 · {0}', '@ra2remake/' + name) : tr('在新窗口中打开')
+    }
+  }
+  void fetch('/editor/status')
+    .then((r) => r.json())
+    .then((status) => {
+      for (const [id, name, key] of tools) {
+        const b = button(id)
+        b.disabled = !status[key]
+        if (!b.disabled)
+          b.onclick = () => window.open('/' + name + '?lang=' + language, '_blank', 'noopener')
+      }
+      update()
+    })
+    .catch(update)
+  return update
+}
 export async function boot() {
   let pending: ReturnType<typeof start> | undefined
   const launch = (setup: Setup) => (pending = start(setup))
@@ -378,6 +407,7 @@ export async function boot() {
   if (isLanguage(requested)) profile.options.language = requested
   setLanguage(profile.options.language)
   const translatePage = bindMarkup(document)
+  const translateEditors = bindEditors()
   const maps = data.available ? ((await (await fetchLocal('/battle/maps')).json()) as Entry[]) : []
   function refresh(warning = '') {
     menu = new Media(data, profile.plan)
@@ -426,6 +456,7 @@ export async function boot() {
     profile = next
     if (changed) {
       translatePage()
+      translateEditors()
       element('notifications').replaceChildren()
       if (query.has('lang')) {
         const url = new URL(location.href)

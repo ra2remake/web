@@ -196,7 +196,9 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
             dy = Math.round(Math.sin(angle))
           const vx = 30 * (dx - dy),
             vy = 15 * (dx + dy),
-            t = ((n - f.amount) * 2.25) / Math.hypot(vx, vy)
+            t =
+              ((n - f.amount) * 2.25 * (g.rules.strategy?.airdropSpeedPercent ?? 100)) /
+              (100 * Math.hypot(vx, vy))
           b.draw(c, 'shot:pdplane:dir' + 4 * h, p.x + t * vx, p.y - 125 + t * vy, f.owner, n)
         }
         break

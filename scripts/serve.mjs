@@ -30,6 +30,10 @@ const { createBattleHost } = await import('../dist/apps/import/host.js')
 const resolveModule = createRequire(import.meta.url).resolve
 const packages = new Set(JSON.parse(readFileSync(resolve(root, 'package.json'))).browserModules)
 let battle
+const { editorHost } = await import('./editors.mjs')
+const editors = editorHost(() => {
+  battle = undefined
+})
 const battleFiles = new Map([
   ['/', 'apps/battle/index.html'],
   ['/battle', 'apps/battle/index.html'],
@@ -38,6 +42,9 @@ const battleFiles = new Map([
   ['/archive.css', 'apps/battle/archive.css'],
   ['/review.css', 'apps/battle/review.css'],
   ['/review.html', 'apps/battle/review.html'],
+  ['/map-editor', 'apps/battle/editor.html'],
+  ['/mod-maker', 'apps/battle/editor.html'],
+  ['/editor.css', 'apps/battle/editor.css'],
 ])
 const send = (res, mime, data, status = 200) => {
   res.writeHead(status, {
@@ -52,6 +59,7 @@ const server = createServer((req, res) => {
   const url = (req.url ?? '').split('?')[0]
   if (!['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host))
     return send(res, 'text/plain', 'Forbidden', 403)
+  if (url.startsWith('/editor/')) return void editors(req, res)
   if (req.method === 'POST' && ['/import/resources', '/import/maps'].includes(url))
     return void handleImport(req, res, url.slice(8), () => {
       battle = undefined
@@ -99,6 +107,12 @@ const server = createServer((req, res) => {
       file =
         packageFile('@ra2remake/' + mod[1] + '/' + mod[2]) ??
         resolveModule('@ra2remake/' + mod[1] + '/' + mod[2])
+    if (
+      mod &&
+      ['map-editor', 'mod-maker'].includes(mod[1]) &&
+      /^(index|grid|objects|transform)\.js$/.test(mod[2])
+    )
+      file = packageFile('@ra2remake/' + mod[1] + '/' + mod[2])
     // Additional MODs expose only their declared bot entry and its private ESM subtree.
     if (
       mod &&

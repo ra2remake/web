@@ -1,4 +1,6 @@
 import { mapNames, unitNames } from './captions.js'
+import { programs } from '@ra2remake/game/apps/programs.js'
+import { resolveEvents } from '@ra2remake/mechanics/apps/rules/world.js'
 import { modeLayer } from '@ra2remake/mechanics/apps/rules/modes.js'
 import { readFileSync } from 'node:fs'
 import { record } from '@ra2remake/engine/packages/contracts/data.js'
@@ -90,7 +92,16 @@ function readyHost() {
     )
   const catalog: BattleCatalog = {
     available: true,
-    bots: local.bots,
+    bots: [
+      ...local.bots,
+      ...[
+        arsenal.core,
+        arsenal.ra2,
+        arsenal.yrCore,
+        arsenal.yr,
+        ...[...local.mods.values()].map((m) => m.pack),
+      ].flatMap((p) => programs(p.id, p.definitions?.controllers)),
+    ],
     unitNames: {
       ra2: unitNames(library, arsenal.base.presentation, false),
       yr: unitNames(library, arsenal.addon.presentation, true),
@@ -145,6 +156,7 @@ function readyHost() {
               maps.map(
                 ({
                   warnings,
+                  controllers,
                   name,
                   title,
                   hash,
@@ -170,6 +182,7 @@ function readyHost() {
                     warnings?.some((w) => /^(UNSUPPORTED_|UNBOUND_|BAD_TRIGGER|TRIGGER_LIMIT)/.test(w)) ||
                     undefined,
                   names: status === 'standard' ? mapNames(title) : undefined,
+                  controllers,
                   name,
                   title,
                   hash,
@@ -286,29 +299,31 @@ function readyHost() {
         mime: binary,
         data: cached(key, () => {
           const scene = library.map(entry)
+          const layers = [
+            ...ids.map((id) =>
+              id === roster.id
+                ? arsenal.ra2View
+                : id === yrRoster.id
+                  ? arsenal.yrView
+                  : local.mods.get(id)!.pack,
+            ),
+            ...(scene.extension ? [scene.extension] : []),
+          ]
+          const source = appearance(arsenal, expansion, layers)
+          const tables = (expansion ? source.addon : source.base).tables
           const bank =
             pathname === '/battle/art'
               ? unitBank(
                   media,
-                  appearance(
-                    arsenal,
-                    expansion,
-                    ids.map((id) =>
-                      id === roster.id
-                        ? arsenal.ra2View
-                        : id === yrRoster.id
-                          ? arsenal.yrView
-                          : local.mods.get(id)!.pack,
-                    ),
-                  ),
+                  source,
                   expansion,
                   scene.landscape.theater,
                   [...scene.structures, ...scene.civilians]
                     .map((s) => s.type)
                     .concat(
-                      Object.values(scene.triggers).flatMap((row) =>
+                      Object.values(resolveEvents(tables, scene.triggers)).flatMap((row) =>
                         (row as { actions: { type: string; unit: string }[] }).actions
-                          .filter((a) => a.type === 'field:patrol')
+                          .filter((a) => a.type === 'field:patrol' || a.type === 'spawn')
                           .map((a) => a.unit),
                       ),
                     ),
@@ -338,7 +353,7 @@ function appearance(source: ReturnType<typeof battlePacks>, yr: boolean, packs: 
       const existing = presentation[name]
       if (record(val)) presentation[name] = { ...(record(existing) ? existing : {}), ...val }
     }
-    for (const name of ['products', 'units', 'weapons'])
+    for (const name of ['products', 'units', 'weapons', 'eventtypes', 'events'])
       tables[name] = { ...tables[name], ...pack.definitions?.[name] }
   }
   return { ...source, [key]: { ...original, tables, presentation } }

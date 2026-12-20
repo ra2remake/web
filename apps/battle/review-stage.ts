@@ -113,7 +113,7 @@ export class ReviewStage {
       const flight = gun ? flightTicks(18 * CELL * CELL, gun.speed, meta?.flight) : 0
       return Math.max(
         58,
-        this.g.rules.units[p.type]!.windup + Math.max(48, flight + 30),
+        (meta?.windup ?? this.g.rules.units[p.type]!.windup) + Math.max(48, flight + 30),
         (this.g.catalog[p.type]?.strikeTeam?.arrival ?? 0) + 38,
       )
     }
@@ -258,7 +258,7 @@ export class ReviewStage {
       const meta = g.rules.strategy!.weapons[weapon]!
       const team = meta.effect === 'airstrike' ? card.strikeTeam : undefined
       const duration = team ? team.arrival : flightTicks(18 * CELL * CELL, gun.speed, meta.flight)
-      const release = unit.windup
+      const release = meta.windup ?? unit.windup
       const trace = {
         type: 'battle:trace' as const,
         weapon,
@@ -276,6 +276,19 @@ export class ReviewStage {
       m.trigger = 0
       if (t >= release) view.firing.set(actor, shot)
       view.notices.push(shot)
+      if (meta.windup && meta.burst > 1) {
+        for (let i = 1; i < meta.burst; i++) {
+          const offset = i * meta.delay
+          if (t >= release + offset - meta.delay && t < release + offset) r.combat!.burstIndex = i
+          view.notices.push(
+            { tick: release + offset, signal: { ...trace, due: trace.due + offset } },
+            {
+              tick: release + offset + duration,
+              signal: { type: 'weapon:impact', weapon, x: trace.aimX, y: trace.aimY },
+            },
+          )
+        }
+      }
       if (meta.effect !== 'drone-repair') {
         this.fragments(trace.aimX, trace.aimY, weapon, release + duration, owner, 1)
         const payload = team && g.rules.strategy!.weapons[team.weapon]

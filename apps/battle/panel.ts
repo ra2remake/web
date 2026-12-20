@@ -22,6 +22,16 @@ const captions = localTable(() => [
   tr('武器'),
 ])
 const angle = (n: number) => Math.round(n * 360)
+function addVeil(item: HTMLElement) {
+  const art = document.createElement('span')
+  art.className = 'product-art'
+  const icon = item.querySelector('canvas,.fakeIcon')
+  if (icon) art.append(icon)
+  const veil = document.createElement('span')
+  veil.className = 'veil'
+  art.append(veil)
+  item.prepend(art)
+}
 const number = (value: number) => value.toLocaleString(language)
 function make(text: string, click: () => void, parent: HTMLElement) {
   const button = document.createElement('button')
@@ -40,6 +50,7 @@ function attribute(node: Element, name: string, value: string) {
   if (node.getAttribute(name) !== value) node.setAttribute(name, value)
 }
 export class Panel {
+  leftShift = false
   private menu = ''
   private publicState = ''
   private lastChoice = ''
@@ -146,7 +157,7 @@ export class Panel {
       button('bot').disabled = g.observer || g.match.ended || g.match.strategies[0] === 'manual'
       button('bot').title = g.observer ? tr('其他位置只能由 BOT 控制') : tr('B 切换一号位托管')
       for (const id of ['sell', 'repair']) button(id).disabled = g.auto || g.match.ended
-      for (const id of ['commands', 'catalog', 'jobs'])
+      for (const id of ['commands', 'jobs'])
         element(id)?.toggleAttribute('inert', g.auto || g.match.ended)
     }
     update('credits', number(h.credits))
@@ -336,7 +347,7 @@ export class Panel {
         const item = make(
           '',
           () => {
-            g.product(type)
+            g.product(type, false, this.leftShift ? 5 : 1)
             this.sync()
           },
           grid,
@@ -369,7 +380,7 @@ export class Panel {
           item.classList.add('cameo')
         } else part('fakeIcon', type.toUpperCase().slice(0, 7))
         part('title', g.label(type))
-        part('veil')
+        addVeil(item)
         part('count')
         part('price', String(g.rules.units[type]!.cost))
         if (startsVeteran(h, g.catalog[type]!)) part('veteran', '★')
@@ -417,7 +428,11 @@ export class Panel {
         done = job ? job.work / (d.time * 1000) : 0
       const veil = item.querySelector<HTMLElement>('.veil')!
       veil.style.background =
-        job && done < 1 ? 'conic-gradient(transparent ' + angle(done) + 'deg,#000a 0)' : ''
+        job && done < 1
+          ? 'conic-gradient(from 0deg at 50% 50%, transparent 0deg ' +
+            angle(done) +
+            'deg,#000a 0deg 360deg)'
+          : ''
       content(item.querySelector('.count')!, count > 0 ? String(count) : '')
       item.classList.toggle('on-hold', !!job?.paused)
       content(
@@ -454,7 +469,7 @@ export class Panel {
   private arm(id: number) {
     const g = this.game,
       actor = g.view.rows.find((r) => r.id === id && r.own)
-    if (!actor || !this.armable(actor) || g.auto) return
+    if (!actor || !this.armable(actor) || g.auto || g.observer || g.match.ended) return
     g.cancel()
     g.launcher = id
     g.tool = 'special'
@@ -483,7 +498,8 @@ export class Panel {
         item.className = 'product'
         const image = g.sprites.icon('ability:' + type) ?? g.sprites.icon(type)
         if (image) item.append(image)
-        for (const name of ['title', 'veil', 'price']) {
+        addVeil(item)
+        for (const name of ['title', 'price']) {
           const label = document.createElement('span')
           label.className = name
           item.append(label)
@@ -516,7 +532,9 @@ export class Panel {
       const tag = item.querySelector('.price')!
       if (tag.textContent !== label) tag.textContent = label
       item.querySelector<HTMLElement>('.veil')!.style.background = left
-        ? 'conic-gradient(transparent ' + angle(1 - left / d.charge) + 'deg,#0006 0)'
+        ? 'conic-gradient(from 0deg at 50% 50%, transparent 0deg ' +
+          angle(1 - left / d.charge) +
+          'deg,#0006 0deg 360deg)'
         : ''
     }
   }
@@ -617,6 +635,21 @@ export class Panel {
                 ? tr('已编入临时小队')
                 : this.health(r))),
     )
+    const pilots = rows.length === 1 && r?.own?.status?.aircraftXP
+    const wing = r && g.catalog[r.type]!.airWing
+    element('condition').title =
+      pilots && wing
+        ? pilots
+            .map((xp, i) =>
+              tr(
+                '舰载机 {0} · 经验 {1}/{2}',
+                i + 1,
+                xp,
+                2 * g.rules.units[wing.type]!.cost * g.rules.strategy!.veteranRatio,
+              ),
+            )
+            .join('\n')
+        : ''
     const sig = [g.tool, g.player, g.auto, language].join('|')
     if (
       sig === this.lastChoice &&
@@ -702,6 +735,7 @@ export class Panel {
     let detail = r.hp + ' / ' + r.maxHp
     if (s) {
       if (d.storage && this.game.tag(r.type, 'miner')) detail += tr('  ·  矿 {0}/{1}', s.cargo, d.storage)
+      else if (d.airWing) detail += tr('  ·  舰载机就绪 {0}/{1}', s.aircraftReady ?? 0, d.airWing.size)
       else if (d.ammo) detail += tr('  ·  弹药 {0}', s.ammo)
       else if (d.occupants) detail += tr('  ·  搭载 {0}', r.combat!.passengers)
       else if (d.power) detail += tr('  ·  电力 {0}', d.power)

@@ -434,6 +434,8 @@ aside {
   background: #ffd550;
 }
 #catalog {
+  user-select: none;
+  overscroll-behavior: contain;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-auto-rows: max-content;
@@ -480,9 +482,18 @@ aside {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.product .product-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  flex: none;
+}
+.product .product-art:has(> .veil:only-child) {
+  aspect-ratio: 60 / 37;
+}
 .product .veil {
   position: absolute;
-  inset: 0 0 16px;
+  inset: 0;
   pointer-events: none;
 }
 .product .price {
@@ -736,10 +747,6 @@ dialog::backdrop {
 .product .count {
   bottom: auto;
   top: 16px;
-}
-.product .veil {
-  bottom: auto;
-  aspect-ratio: 60 / 37;
 }
 .product.on-hold .title {
   position: absolute;

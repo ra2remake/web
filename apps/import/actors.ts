@@ -188,6 +188,7 @@ export function buildingArt(
   file: string,
   bunker: boolean,
   buildTicks: number,
+  preview = false,
 ) {
   const palette = yes(data.terrainpalette) ? 'iso' : 'unit'
   const total = bank.get(file)!.length
@@ -227,7 +228,7 @@ export function buildingArt(
         bank,
         layer,
         sprite,
-        frames,
+        preview ? frames.slice(0, 1) : frames,
         yes(cfg.usecelldrawer) ? 'iso' : palette,
         timing,
         yes(cfg.shadow) ? count : 0,
@@ -264,7 +265,7 @@ export function buildingArt(
         bank.index.animations?.[key + ':' + label + ':damaged'],
     )
     .sort((a, b) => order(a) - order(b))
-  if (data.buildup) {
+  if (!preview && data.buildup) {
     const make = bank.find(lower(data.buildup))
     const length = Math.floor((bank.get(make)?.length ?? 0) / 2)
     if (length)

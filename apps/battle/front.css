@@ -154,6 +154,21 @@ body[data-page='battle'] #front {
   opacity: 0.82;
   margin-bottom: clamp(15px, 4dvh, 48px);
 }
+.editTools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+#front .editTools button {
+  font-size: clamp(11px, 1vw, 16px);
+  padding: 7px 0;
+  min-width: 0;
+}
+#front .editTools button:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+  filter: grayscale(1);
+}
 .menuButtons {
   display: grid;
   width: 100%;
@@ -778,6 +793,29 @@ button.warning {
   opacity: 0;
   cursor: pointer;
 }
+.exportList {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid #40565b;
+  border-radius: 6px;
+  max-height: 22vh;
+  overflow: auto;
+}
+.exportList > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.exportList small {
+  margin-inline-start: 10px;
+}
+.exportList button {
+  color: #ff9484;
+  flex-shrink: 0;
+}
 #modList {
   max-height: min(45vh, 525px);
   overflow: auto;
@@ -1115,12 +1153,40 @@ button.warning {
   font-size: 15px;
 }
 
-#imports { overflow:auto; padding: 18px 24px; }
-#imports section { margin-bottom:18px; }
-#imports p, #imports small { display:block; line-height:1.5; margin: 6px 0 10px; }
-#imports button { min-width:140px; }
-#importProgress { width:100%; accent-color:#fcdb84; }
-#importStatus { white-space:pre-line; overflow-wrap:anywhere; color:#f4dc9b; margin:8px 0; }
-@media(max-width:680px){#settingTabs button{min-width:0;flex:1;padding:6px 4px}}
+#imports {
+  overflow: auto;
+  padding: 18px 24px;
+}
+#imports section {
+  margin-bottom: 18px;
+}
+#imports p,
+#imports small {
+  display: block;
+  line-height: 1.5;
+  margin: 6px 0 10px;
+}
+#imports button {
+  min-width: 140px;
+}
+#importProgress {
+  width: 100%;
+  accent-color: #fcdb84;
+}
+#importStatus {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: #f4dc9b;
+  margin: 8px 0;
+}
+@media (max-width: 680px) {
+  #settingTabs button {
+    min-width: 0;
+    flex: 1;
+    padding: 6px 4px;
+  }
+}
 
-.modRow.unavailable small {color:#ffc579}
+.modRow.unavailable small {
+  color: #ffc579;
+}

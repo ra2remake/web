@@ -42,7 +42,7 @@ export function standaloneLanguage() {
       /* Local files may not have storage. */
     }
   }
-  bindMarkup(document)
+  const translate = bindMarkup(document)
   const select = document.querySelector<HTMLSelectElement>('#language')
   if (select) {
     select.value = language
@@ -51,4 +51,5 @@ export function standaloneLanguage() {
       location.assign(url.href)
     }
   }
+  return translate
 }

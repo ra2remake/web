@@ -161,6 +161,7 @@ function flyby(
     c.ellipse(b.x, b.y, 11 + Math.sin(n * 0.35) * 2, 6, 0, 0, Math.PI * 2)
     c.stroke()
   }
+  if (g.row && team.aircraft) return
   for (let i = 0; i < count; i++) {
     const age = n - arrival - i * team.spacing
     if (age < -27 || age > 24) continue
@@ -304,6 +305,13 @@ export function gunfire(
   }
   if (n < 2 && (style?.bright || (flash?.length && !style?.beam && !style?.targetFlash)))
     glow(c, a, 14, '#ffaa4f', 0.64 - n * 0.32)
+  // A destructible rocket is drawn from the live actor until interception.
+  if (
+    g.row &&
+    (g.rules.strategy?.weapons[signal.weapon]?.missile ||
+      (base?.airWing && (!base.airWing.weapon || base.airWing.weapon === signal.weapon)))
+  )
+    return
   if (style?.path === 'pulse' || style?.path === 'radiation') {
     const life = style.path === 'pulse' ? 10 : 18
     if (n < life) {

@@ -6,6 +6,7 @@ import { check } from '@ra2remake/engine/packages/contracts/data.js'
 import type { Pack } from '@ra2remake/engine/packages/content/index.js'
 import { compose, splitLayers } from '@ra2remake/engine/packages/content/index.js'
 import { catalog } from '@ra2remake/game/apps/mods.js'
+import { programs } from '@ra2remake/game/apps/programs.js'
 import { mechanics, roster, extended, expansion, editions } from '@ra2remake/game/mods/editions.js'
 import { botTypes, manifest, modRoot, plugin, slug, packageDir } from '@ra2remake/game/node.js'
 import { assetRoot } from './library.js'
@@ -20,6 +21,14 @@ export function battlePacks() {
   function component(expected: Pack, visual = false) {
     if (!visual) return plugin(expected)
     const layer = manifest(resolve(assetRoot, slug(expected.id)), 'presentation')
+    const edits = manifest(packageDir(modRoot, slug(expected.id)), 'presentation')
+    if (edits) {
+      check(
+        edits.viewOnly && edits.id === expected.id + ':view' && edits.version === expected.version,
+        'INVALID_VIEW_PAIR',
+      )
+      return { ...edits, presentation: { ...layer?.presentation, ...edits.presentation } }
+    }
     if (!layer) {
       warnings.push('MISSING_VIEW ' + slug(expected.id) + '/presentation.json')
       return splitLayers({ ...expected, presentation: {} })[1]!
@@ -93,7 +102,7 @@ export function discover(root = modRoot, packages = installed) {
       const media = existsSync(resolve(assetRoot, folder)) ? resolve(assetRoot, folder) : path
       const sim = manifest(path, 'simulation')
       const descriptor = sim ? undefined : (manifest(path, 'mod') ?? (pkg?.mod as Pack | undefined))
-      const skin = manifest(media, 'presentation')
+      const skin = manifest(path, 'presentation') ?? manifest(media, 'presentation')
       if (!sim && !skin && !descriptor) continue
       check(
         !(descriptor && skin) && !sim?.viewOnly && !sim?.presentation && (!skin || skin.viewOnly),
@@ -114,6 +123,7 @@ export function discover(root = modRoot, packages = installed) {
       const pack =
         sim && skin ? { ...sim, presentation: skin.presentation ?? {} } : (sim ?? descriptor ?? skin!)
       catalog([pack])
+      programs(pack.id, pack.definitions?.controllers)
       check(!mods.has(pack.id), 'DUPLICATE_ID ' + pack.id)
       const require = createRequire(resolve(path, 'package.json'))
       const missing =

@@ -25,6 +25,9 @@ export class Library {
   }
   // Read each directory once even when a map collection has thousands of entries.
   available(entries: MapEntry[]) {
+    return Library.available(entries)
+  }
+  static available(entries: MapEntry[]) {
     const listings = new Map<string, Set<string>>()
     function present(file: string) {
       const dir = dirname(file)
@@ -46,7 +49,7 @@ export class Library {
         : []
     })
   }
-  private scene(entry: MapEntry): { landscape: Landscape; preview: Preview } {
+  private static scene(entry: MapEntry): { landscape: Landscape; preview: Preview } {
     return JSON.parse(
       gunzipSync(readFileSync(mapPath(assetRoot, entry, true)), {
         maxOutputLength: 64 * 1024 * 1024,
@@ -55,9 +58,13 @@ export class Library {
   }
   map(entry: MapEntry) {
     const { variants, ...field } = terrain(entry)
-    return { ...field, variants: new Map(variants), landscape: this.scene(entry).landscape }
+    return { ...field, variants: new Map(variants), landscape: Library.scene(entry).landscape }
+  }
+  // A packaged map carries its own minimap, independent of the terrain atlas.
+  static preview(entry: MapEntry) {
+    return Library.scene(entry).preview
   }
   preview(entry: MapEntry) {
-    return this.scene(entry).preview
+    return Library.preview(entry)
   }
 }

@@ -11,6 +11,59 @@ import type { Scene } from './scene.js'
 import { boxDrag } from './land.js'
 import type { Panel } from './panel.js'
 
+// Capture only after crossing the drag threshold. A stationary pointer
+// still clicks the original product, including its nested icon.
+export function catalogDrag(grid: HTMLElement, signal: AbortSignal) {
+  let drag: { id: number; x: number; y: number; top: number } | undefined
+  let moved = false
+  const opts = { capture: true, signal }
+  grid.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.button !== 0 || !e.isPrimary) return
+      moved = false
+      if (e.pointerType === 'touch' || e.clientX >= grid.getBoundingClientRect().left + grid.clientWidth)
+        return
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, top: grid.scrollTop }
+    },
+    opts,
+  )
+  const update = (e: PointerEvent) => {
+    if (!drag || drag.id !== e.pointerId) return
+    const dy = e.clientY - drag.y
+    if (!moved && Math.hypot(e.clientX - drag.x, dy) < 4) return
+    if (!moved && e.buttons === 1) grid.setPointerCapture(e.pointerId)
+    moved = true
+    grid.scrollTop = drag.top - dy
+  }
+  window.addEventListener('pointermove', update, opts)
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      if (e.pointerId !== drag?.id) return
+      update(e)
+      drag = undefined
+    },
+    opts,
+  )
+  const cancel = () => {
+    drag = undefined
+  }
+  window.addEventListener('pointercancel', cancel, opts)
+  window.addEventListener('blur', cancel, opts)
+  grid.addEventListener('dragstart', (e) => e.preventDefault(), opts)
+  grid.addEventListener(
+    'click',
+    (e) => {
+      if (moved && e.detail !== 0) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+      }
+    },
+    opts,
+  )
+}
+
 // Some browsers expose a cancelable history traversal after a right drag.
 // Keep keyboard and toolbar navigation available outside that short gesture.
 function guardGestures(canvas: HTMLCanvasElement, signal: AbortSignal) {
@@ -100,6 +153,7 @@ export class Controls {
     }
     let scroll: { at: Point; drag: boolean } | undefined
     guardGestures(canvas, opts.signal)
+    catalogDrag(element('catalog'), opts.signal)
     canvas.addEventListener(
       'pointerdown',
       (e) => {
@@ -266,6 +320,7 @@ export class Controls {
         this.ctrl = e.ctrlKey
         this.alt = e.altKey
         this.shift = e.shiftKey
+        if (e.code === 'ShiftLeft') panel.leftShift = e.type === 'keydown'
         if (
           e.key === 'Alt' &&
           document.body.dataset.page === 'battle' &&
@@ -283,6 +338,7 @@ export class Controls {
         this.ctrl = e.ctrlKey
         this.alt = e.altKey
         this.shift = e.shiftKey
+        if (e.code === 'ShiftLeft') panel.leftShift = e.type === 'keydown'
         if ((e.key.toLowerCase() === 'z' || e.code === 'KeyZ') && g.drafts.active) {
           const skipped = g.drafts.finish(
             document.body.dataset.page === 'battle' && !document.querySelector('dialog[open]')
@@ -307,6 +363,7 @@ export class Controls {
           g.drafts.finish()
           say(tr('窗口失去焦点，未提交的规划已取消'))
         }
+        panel.leftShift = false
         this.ctrl = this.alt = this.shift = false
         scene.pointer = undefined
         scene.drag = undefined
@@ -542,6 +599,8 @@ export class Controls {
     if (g.tool === 'move' || g.tool === 'rally') return 'move'
     if (hit) {
       const product = g.catalog[hit.type]!
+      if (hit.combat?.attached === 'grapple' && units.some((u) => g.tag(u.type, 'dolphin')))
+        return 'attack'
       if (
         hit.own &&
         units.length === 1 &&
@@ -754,7 +813,8 @@ export class Controls {
         hit &&
         (action === 'dynamite'
           ? g.tag(u.type, 'saboteur') && u.id !== hit.id
-          : !allied(g.rules, g.player, hit.owner)) &&
+          : !allied(g.rules, g.player, hit.owner) ||
+            (hit.combat?.attached === 'grapple' && g.tag(u.type, 'dolphin'))) &&
         !advancing &&
         g.tool === 'select'
       ) {

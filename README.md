@@ -10,6 +10,10 @@
 
 添加新的前端包时同时检查 `package.json` 的依赖、`browserModules`、页面导入映射和服务路径白名单。部署到外部前必须自行处理鉴权与资源分发授权。
 
+## 可选编辑器
+
+`/map-editor` 与 `/mod-maker` 使用独立页面。模块按已发现的 npm 包名动态加载，不加入 Web 必需依赖。主菜单读取 `/editor/status`，仅在相应包可用时启用按钮。`scripts/editors.mjs` 组合内容和校验权限，`scripts/editor-storage.mjs` 处理用户目录、工作区及文件替换。请求不能指定文件路径。编辑器核心不依赖 DOM，可由其他前端直接复用。
+
 ## 导入
 
 设置的“本地导入”页也能在空资源环境打开。`apps/battle/imports.ts` 收集本机已选择的文件，调用独立 Node 导入器的 `/import/resources` 或 `/import/maps`。完成后刷新页面。服务仅供本机使用，`RTS_USER_DATA` 可指定个人地图库的上级目录。工作区的 `npm run test:import` 会在临时目录验证从空环境恢复。

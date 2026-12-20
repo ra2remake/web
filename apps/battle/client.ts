@@ -577,8 +577,8 @@ export class Client {
     this.cancel()
     if (enabled) this.tool = mode
   }
-  product(type: string, alternate = false) {
-    if (this.auto || this.match.ended) return
+  product(type: string, alternate = false, count = 1) {
+    if (this.auto || this.observer || this.match.ended || this.match.replay) return
     const d = this.catalog[type]!,
       lane = d.group as Lane,
       list = this.budget.queues[lane]
@@ -620,7 +620,15 @@ export class Client {
       say(tr('已达建造上限 · {0}', this.label(type)), true)
       return
     }
-    this.send('build:queue', { type })
+    const room = building(d) ? 1 - list.length : 30 - list.length
+    const limit =
+      d.limit > 0
+        ? d.limit -
+          this.view.rows.filter((r) => r.own && r.type === type).length -
+          list.filter((j) => j.type === type).length
+        : count
+    const pads = lane === 'aircraft' ? this.budget.pads - this.budget.aircraft - list.length : count
+    for (let i = 0; i < Math.min(count, room, limit, pads); i++) this.send('build:queue', { type })
   }
   canRally(r: Row) {
     return !this.tag(r.type, 'yard') && (!!unitLane(this.catalog[r.type]!) || this.tag(r.type, 'depot'))

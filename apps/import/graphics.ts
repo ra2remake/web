@@ -1,4 +1,5 @@
 import type { Fields } from '@ra2remake/engine/packages/contracts/data.js'
+import { record } from '@ra2remake/engine/packages/contracts/data.js'
 import type { Media } from './library.js'
 import type { Landscape } from '@ra2remake/view/apps/bridge.js'
 import type { Arsenal } from './arena.js'
@@ -155,28 +156,62 @@ export function landscapeBank(lib: Media, field: { landscape: Landscape }) {
   return bank
 }
 
-export function unitBank(
-  lib: Media,
-  source: Arsenal,
-  yr: boolean,
-  theater: string,
-  structures: string[],
-  aliases: Record<string, string> = {},
-) {
-  const p = yr ? source.addon : source.base
-  const bank = new Bank(lib, theater),
-    art = lib.ini(yr ? 'artmd.ini' : 'art.ini'),
+// A static editor scene needs only the structures present on this map.
+// Reuse the match decoder, including theater substitutions and custom art.
+export function editorBuildings(bank: Bank, lib: Media, presentation: Fields) {
+  const yr = lib.files.has('artmd.ini')
+  const art = lib.ini(yr ? 'artmd.ini' : 'art.ini'),
     rules = lib.ini(yr ? 'rulesmd.ini' : 'rules.ini')
-  pointerArt(bank)
-  const wrench = bank.find('wrench', false)
-  if (wrench)
-    bank.sequence(
-      'status:repair',
-      wrench,
-      range(bank.get(wrench)?.length ?? 0),
-      bank.index.colors.mouse ? 'mouse' : 'cameo',
-    )
-  else bank.warn('wrench', 'missing building repair status')
+  const products: Fields = {},
+    units: Fields = {}
+  for (const [id, a] of Object.entries(presentation)) {
+    if (id.startsWith('resource:') || !record(a)) continue
+    products[id] = { group: 'structure' }
+    units[id] = { tags: [] }
+  }
+  addActors(
+    bank,
+    art,
+    rules,
+    { tables: { products, units }, presentation },
+    Object.keys(products),
+    {},
+    true,
+  )
+}
+
+// Decode full animation strips for a single unit in the MOD editor.
+export function actorPreview(
+  bank: Bank,
+  art: ReturnType<Media['ini']>,
+  rules: ReturnType<Media['ini']>,
+  id: string,
+  row: Fields,
+  resource?: Fields,
+) {
+  const presentation: Fields = { [id]: row.appearance! }
+  if (resource && record(row.appearance) && typeof row.appearance.resource === 'string')
+    presentation['resource:' + row.appearance.resource] = resource
+  addActors(
+    bank,
+    art,
+    rules,
+    { tables: { units: { [id]: row.unit! }, products: { [id]: row.product! } }, presentation },
+    [id],
+    {},
+  )
+  return bank
+}
+
+function addActors(
+  bank: Bank,
+  art: ReturnType<Media['ini']>,
+  rules: ReturnType<Media['ini']>,
+  p: { tables: Record<string, Fields>; presentation: Fields },
+  structures: string[],
+  aliases: Record<string, string>,
+  preview = false,
+) {
   const buildings = new Set<string>()
   const actors: NonNullable<typeof bank.index.actors> = (bank.index.actors = {})
   const onMap = new Set(structures)
@@ -195,6 +230,33 @@ export function unitBank(
     }
     const name = String(appearance.image),
       key = 'actor:' + id
+    const resource = p.presentation['resource:' + String(appearance.resource)]
+    if (record(resource) && typeof resource.pixels === 'string') {
+      const width = Number(resource.width),
+        height = Number(resource.height)
+      const data = Buffer.from(resource.pixels, 'base64')
+      if (width > 0 && height > 0 && width <= 512 && height <= 512 && width * height === data.length) {
+        bank.index.colors.custom ??= Array.from(
+          { length: 256 },
+          (_, i) =>
+            (Math.round(((i >> 5) * 255) / 7) << 16) |
+            (Math.round((((i >> 2) & 7) * 255) / 7) << 8) |
+            ((i & 3) * 85),
+        )
+        bank.add(
+          key,
+          { width, height, x: -Math.floor(width / 2), y: -Math.floor(height * 0.75), data },
+          'custom',
+        )
+        bank.alias('icon:' + id, key)
+        for (let i = 0; i < 32; i++) {
+          bank.alias(key + ':dir' + i, key)
+          bank.alias(key + ':' + i, key)
+          bank.index.sequences[key + ':ready:' + i] = [key]
+        }
+        continue
+      }
+    }
     const data = art.get(String(appearance.art)) ?? {}
     try {
       if (appearance.cameo)
@@ -205,7 +267,7 @@ export function unitBank(
         const cameo = lower(rules.get(style.abilityKey)?.sidebarimage)
         if (cameo) bank.part('icon:ability:' + id, bank.find(cameo, false), 0, 'cameo')
       }
-      if (appearance.voxel) {
+      if (!preview && appearance.voxel) {
         vehicleArt(bank, key, name, rule, data, style, art)
         continue
       }
@@ -216,7 +278,8 @@ export function unitBank(
       }
       if (['structure', 'defense', 'civilian'].includes(String(d.group))) {
         buildings.add(id)
-        const bunker = ((p.tables.units![ref] as Fields).tags as string[]).includes('tankbunker')
+        const tags = (p.tables.units![ref] as Fields).tags
+        const bunker = Array.isArray(tags) && tags.includes('tankbunker')
         buildingArt(
           bank,
           key,
@@ -227,6 +290,7 @@ export function unitBank(
           file,
           bunker,
           Math.round(num(rules.get('general')?.builduptime, 0.06) * 900),
+          preview,
         )
       } else {
         mobileArt(bank, key, file, rule, data, style, art.get(String(appearance.sequence)))
@@ -250,6 +314,31 @@ export function unitBank(
     copy[3] += buildingOffsetY
     bank.index.frames[key] = copy
   }
+}
+
+export function unitBank(
+  lib: Media,
+  source: Arsenal,
+  yr: boolean,
+  theater: string,
+  structures: string[],
+  aliases: Record<string, string> = {},
+) {
+  const p = yr ? source.addon : source.base
+  const bank = new Bank(lib, theater),
+    art = lib.ini(yr ? 'artmd.ini' : 'art.ini'),
+    rules = lib.ini(yr ? 'rulesmd.ini' : 'rules.ini')
+  pointerArt(bank)
+  const wrench = bank.find('wrench', false)
+  if (wrench)
+    bank.sequence(
+      'status:repair',
+      wrench,
+      range(bank.get(wrench)?.length ?? 0),
+      bank.index.colors.mouse ? 'mouse' : 'cameo',
+    )
+  else bank.warn('wrench', 'missing building repair status')
+  addActors(bank, art, rules, p, structures, aliases)
   weaponArt(bank, art, rules, p.tables.weapons!)
   // SMOKEY mixes indices from several colour ramps. Approximate its
   // neutral smoke remap independently of the regular explosion palette.

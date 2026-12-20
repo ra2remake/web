@@ -1,3 +1,4 @@
+import { exportList } from './editor-exports.js'
 import { knownMods } from '@ra2remake/view/mods/catalog.js'
 import { dependencyIssues } from '@ra2remake/engine/apps/mods.js'
 import { warningText } from './captions.js'
@@ -179,6 +180,11 @@ export class Settings {
     element('manage').setAttribute('aria-busy', String(busy))
   }
   private page(id: string) {
+    if (id === 'manage') {
+      const wrap = element('modList')
+      wrap.querySelector('.exportList')?.remove()
+      wrap.prepend(exportList())
+    }
     for (const tab of document.querySelectorAll<HTMLButtonElement>('#settingTabs button')) {
       const selected = tab.dataset.view === id
       tab.classList.toggle('active', selected)
@@ -251,7 +257,9 @@ export class Settings {
       : tr('查看本地资源')
     const issues = dependencyIssues(list)
     const top = wrap.scrollTop
+    const exports = wrap.querySelector('.exportList')
     wrap.replaceChildren()
+    if (exports) wrap.append(exports)
     for (const [i, id] of plan.order.entries()) {
       const item = list.get(id)!,
         row = document.createElement('div'),

@@ -303,7 +303,7 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
         if (f.origin.owner === g.player) announce(g, 'airstrikeinitiated', 2)
         const team = g.catalog[f.origin.unit]?.strikeTeam
         const cue = team && g.sprites.trace(team.weapon)?.report?.[0]
-        if (cue && team)
+        if (cue && team && !team.aircraft)
           for (let i = 0; i < f.planes; i++)
             g.sound(cue, {
               at: { x: f.aimX, y: f.aimY },

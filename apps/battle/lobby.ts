@@ -323,6 +323,7 @@ export class Lobby {
   }
   private details() {
     const entry = this.lookup.get(this.list.value)
+    this.bots = activeBots(this.data.bots ?? [], this.plan.enabled, entry?.controllers)
     this.edition()
     element('summary').title = entry ? tr('地图 SHA-256 {0}', entry.hash) : ''
 

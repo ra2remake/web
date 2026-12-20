@@ -10,7 +10,7 @@ export { turret, mount, rocketPose, mobilePose, makeFrame }
 import type { Client } from './client.js'
 import type { Sprite } from './motion.js'
 import { isWater, sparks, glow } from './particles.js'
-import { direction } from './motion.js'
+import { direction, readyAnimation } from './motion.js'
 
 export type ActorView = Pick<
   Client,
@@ -107,14 +107,58 @@ export function paintMobile(
     pose = s.pose ?? mobilePose(g, s, now)
   if (s.drop !== undefined)
     b.draw(c, 'fx:parachute', x, y - 19, paintOwner(r), Math.min(38, Math.round(s.drop * 3)))
-  const drawn = b.draw(c, pose.key, x, y, paintOwner(r), pose.frame)
+  const missile = r.combat?.missile
+  const flight = missile && b.trace(missile.weapon)
+  let drawn = false
+  if (missile && flight?.path === 'rocket' && !flight.tilt && flight.projectile) {
+    // Keep the deck's vertical pose at release, banking towards the
+    // projected flight direction as the rocket clears the launcher.
+    const angle = ((s.heading - 1) * Math.PI) / 4
+    const t = missile.progress
+    const horizontal = 4 * t * (1 - t)
+    c.save()
+    c.translate(x, y)
+    c.rotate(Math.atan2((horizontal * Math.sin(angle)) / 2 - (1 - 2 * t), horizontal * Math.cos(angle)))
+    drawn = b.draw(c, flight.projectile + ':dir4', 0, 0, paintOwner(r))
+    c.restore()
+  }
+  if (!drawn) drawn = b.draw(c, pose.key, x, y, paintOwner(r), pose.frame)
+  if ((r.combat?.warming || r.combat?.burstIndex) && g.catalog[r.type]!.group === 'naval') {
+    const gun = r.combat.warming
+      ? [...g.rules.units[r.type]!.weapons, g.catalog[r.type]!.secondary].find(
+          (id) => g.rules.strategy?.weapons[id]?.windup,
+        )
+      : g.firing.get(r.id)?.signal.weapon
+    const salvo = gun && g.rules.strategy?.weapons[gun]
+    const rocket = gun && b.trace(gun)?.projectile
+    if (salvo && salvo.windup && rocket) {
+      const start =
+        r.combat.releaseAt !== undefined
+          ? r.combat.releaseAt - salvo.windup
+          : (g.motion.get(r.id)?.trigger ?? now)
+      const t = !r.combat.warming ? 1 : Math.min(1, Math.max(0, (now - start) / salvo.windup))
+      for (let i = r.combat.burstIndex ?? 0; i < salvo.burst; i++) {
+        const port = x + 10 * (i - (salvo.burst - 1) / 2)
+        c.save()
+        c.translate(port, y - 6 - 14 * t)
+        c.rotate((-Math.PI / 2) * t)
+        b.draw(c, rocket + ':dir4', 0, 0, paintOwner(r))
+        c.restore()
+        glow(c, { x: port, y: y - 7 }, 5 + 7 * t, '#ffaa4f', 0.65 * t)
+      }
+    }
+  }
   if (r.combat?.warming && pose.key.includes(':empty:')) {
     const unit = g.rules.units[r.type]!,
       gun = unit.weapons[0]
     const trace = gun ? b.trace(gun) : undefined
     if (trace?.tilt) {
       const { initial, final, pause } = trace.tilt
-      const n = now - (g.motion.get(r.id)?.trigger ?? now)
+      const n =
+        now -
+        (r.combat.releaseAt !== undefined
+          ? r.combat.releaseAt - unit.windup
+          : (g.motion.get(r.id)?.trigger ?? now))
       const t = Math.max(0, Math.min(1, (n - pause) / Math.max(1, unit.windup - pause)))
       const port = b.actor(r.type)?.mounts.primary
       const offset = port ? mount(s.heading, ...port) : { x: 0, y: -14 }
@@ -205,10 +249,10 @@ export function paintBuilding(
   if (b.size(k + ':charge')) {
     if (d.special === 'strike' && launch < b.duration('fx:launch'))
       b.draw(c, 'fx:launch', x + (d.width - d.height) * 15, y, 0, b.sample('fx:launch', launch))
-    const full = (r.own?.status?.charge ?? r.combat?.recharge?.charge) === d.charge
+    const full = readyAnimation(g.rules, r)
     const ready = now - motion.charge
     if (!meta.disabled && launch < length('launch')) layer('launch', launch, 'once')
-    else if (full && ready < length('arming')) layer('arming', ready, 'once')
+    else if (full && !meta.disabled && ready < length('arming')) layer('arming', ready, 'once')
     else if (full && !meta.disabled) layer('ready', ready - length('arming'))
     else layer('charge', phase)
   }
