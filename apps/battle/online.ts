@@ -17,6 +17,7 @@ import type { Lobby } from './lobby.js'
 
 const errors: Record<string, string> = localTable(() => ({
   ALREADY_READY: tr('请先取消准备'),
+  MAP_SEAT_LOCKED: tr('地图已锁定此席位设置'),
   SEATS_LOCKED: tr('规则已锁定'),
   STALE_SETTINGS: tr('设置已更新，请重试'),
   INCOMPATIBLE_PLAYERS: tr('部分玩家不支持所选地图或 MOD'),
@@ -489,15 +490,23 @@ export class OnlinePanel {
     }
   }
   private describeSeat(room: Room, n: number) {
-    const { sides, slots, teams } = room.launch.options
-    const country = sides?.split(',')[n - 1]
-    const pos = slots?.split(',')[n - 1]
-    const team = Number(teams?.split(',')[n - 1])
+    const seat = room.seats[n - 1]
+    const country = seat?.country,
+      pos = seat?.position,
+      team = seat?.team
     return [
       tr('席位 {0}', n),
-      country ? countryName(country) : '',
-      pos ? tr('位置 {0}', Number(pos) + 1) : '',
-      team ? tr('{0} 队', team) : '',
+      country?.startsWith('?')
+        ? country === '?allies'
+          ? tr('随机盟军')
+          : country === '?soviet'
+            ? tr('随机苏军')
+            : tr('随机国家')
+        : country
+          ? countryName(country)
+          : '',
+      pos !== undefined ? tr('位置 {0}', pos < 0 ? tr('随机') : pos + 1) : '',
+      team === -1 ? tr('{0} 队', tr('随机')) : team ? tr('{0} 队', team) : '',
     ]
       .filter(Boolean)
       .join(' · ')

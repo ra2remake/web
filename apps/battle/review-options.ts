@@ -16,8 +16,17 @@ const groups: Record<string, string> = localTable(() => ({
 const actions: Record<string, string> = localTable(() => ({
   idle: tr('待机'),
   walk: tr('移动'),
+  crawl: tr('匍匐'),
+  fireprone: tr('卧射'),
+  panic: tr('惊慌'),
+  bunker: tr('车辆入堡'),
+  occupy: tr('驻军与撤离'),
   make: tr('建造'),
   work: tr('作业'),
+  blackout: tr('断电与恢复'),
+  unload: tr('卸矿'),
+  carry: tr('背矿'),
+  pack: tr('收起'),
   deploy: tr('部署'),
   ready: tr('就绪'),
   special: tr('发动'),
@@ -115,17 +124,31 @@ export function actionList(
   const b = g.sprites
   const ids = ['idle']
   if (!structure) ids.push('walk')
+  if (d.group === 'infantry' && !d.fearless) {
+    if (d.fraidyCat && b.size(key + 'panic:0')) ids.push('panic')
+    else if (d.crawls && b.actor(type)?.prone) {
+      if (b.size(key + 'crawl:0')) ids.push('crawl')
+      if (weapon && weapon !== d.alternate && b.size(key + 'fireprone:0')) ids.push('fireprone')
+    }
+  }
   if (b.size(key + 'make')) ids.push('make')
   if (
-    g.tag(type, 'miner') ||
+    (g.tag(type, 'miner') && !d.worker) ||
+    (g.tag(type, 'bio') && d.extraPower) ||
     b.size(key + 'shovel:0') ||
     b.size(key + 'anim5') ||
     b.size(key + 'special') ||
     b.exists(key + 'open')
   )
     ids.push('work')
-  if (b.size(key + 'deploy:0') || b.exists(key + 'unload:dir0')) ids.push('deploy')
+  if (structure && d.powered && b.actor(type)?.layerOrder?.length) ids.push('blackout')
+  if (b.size(key + 'carry:0')) ids.push('carry')
+  if (g.tag(type, 'miner') && b.exists(key + 'unload:dir0')) ids.push('unload')
+  else if (d.deploy && g.catalog[d.deploy] && b.actor(d.deploy)) ids.push(structure ? 'pack' : 'deploy')
+  else if (b.size(key + 'deploy:0') || b.exists(key + 'unload:dir0')) ids.push('deploy')
   if (b.size(key + 'charge')) ids.push('ready')
+  if (g.tag(type, 'tankbunker')) ids.push('bunker')
+  if (structure && b.exists(key + 'occupied')) ids.push('occupy')
   if (d.special) ids.push('special')
   if (weapon) ids.push('attack')
   ids.push('damage', 'death')
@@ -199,7 +222,7 @@ export function weaponStats(g: Client, type: string, id: string, linked: boolean
       ? '∞'
       : ['airstrike', 'bomb', 'drain'].includes(meta.effect)
         ? '—'
-        : gun.damage
+        : (meta.ambient ?? gun.damage)
   const card = g.catalog[type]!
   const rate =
     linked &&
@@ -213,11 +236,18 @@ export function weaponStats(g: Client, type: string, id: string, linked: boolean
       card.eliteSecondary === id)
       ? card.fireRatePercent
       : undefined
+  const launcher = linked && card.airWing && (!card.airWing.weapon || card.airWing.weapon === id)
+  const cycle = firingCycle(
+    gun.rof,
+    g.rules.units[type]!.windup,
+    meta,
+    rate,
+    card.fireCheckInterval,
+  ).period
+  const timed = linked && !launcher && meta.effect !== 'airstrike' && (rate || cfg.timing)
   const values: Record<string, string | number> = {
     [label]: damage,
-    [rate ? tr('每轮帧数') : tr('间隔')]: rate
-      ? firingCycle(gun.rof, g.rules.units[type]!.windup, meta, rate).period
-      : gun.rof,
+    [timed ? tr('每轮帧数') : tr('间隔')]: timed ? cycle : gun.rof,
     [tr('射程')]: cells(gun.range),
     [tr('半径')]: cells(gun.radius),
   }
@@ -247,8 +277,10 @@ export function weaponStats(g: Client, type: string, id: string, linked: boolean
       describe(meta.shrapnel.weapon),
       cells(g.rules.weapons[meta.shrapnel.weapon]!.range),
     )
+  else if (meta.ambient) note.textContent = tr('声波经过的格子每帧结算一次伤害，命中次数随距离变化。')
   else if (meta.effect === 'drain')
     note.textContent = tr('吸取矿厂资源时，每 {0} 帧转移 {1} 资金。', cfg.drainDelay, cfg.drainAmount)
+  else if (meta.strafeSalvos) note.textContent = tr('每次出击投弹 {0} 次。', meta.strafeSalvos)
   else if (meta.burst > 1) note.textContent = tr('每轮 {0} 发，轮内间隔 {1} 帧。', meta.burst, meta.delay)
   if (rate) note.textContent += tr('射速为基础值的 {0}%，每轮包含开火准备和连发时间。', rate)
   host.title = tr('基础伤害，未计算护甲与等级。间隔按逻辑帧计，射程与范围半径按格计。')

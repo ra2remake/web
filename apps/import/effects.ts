@@ -8,10 +8,25 @@ import { animate, strip } from './animation.js'
 import type { Ini } from './ww.js'
 import { int, lower, names, num, yes, weaponSection } from './weapons.js'
 
+// [ColorAdd] is indexed by declaration order. Components are RGB565
+// masks, independent of the shooter's IsHouseColor beam.
+export function laserTargetColor(rules: Ini) {
+  const index = int(rules.get('audiovisual')?.lasertargetcolor, 4)
+  const raw = Object.values(rules.get('coloradd') ?? {})[index]
+  if (raw === undefined) return 0xc00000
+  const parts = raw.split(',').map(Number)
+  if (
+    parts.length !== 3 ||
+    parts.some((v, i) => !Number.isInteger(v) || v < 0 || v > (i === 1 ? 63 : 31))
+  )
+    return 0xc00000
+  return (parts[0]! << 19) | (parts[1]! << 10) | (parts[2]! << 3)
+}
+
 // All names are only used by the art endpoint. An absent effect must
 // never change the command stream or the timing of an impact.
 export function specialArt(rules: Ini) {
-  const g = rules.get('general') ?? {}
+  const g = { ...rules.get('audiovisual'), ...rules.get('general') }
   const combat = rules.get('combatdamage') ?? {}
   return {
     stormCloud: names(g.weatherconclouds)[0] || 'wccloud1',
@@ -63,6 +78,13 @@ export function actorStyle(d: Section, art: Section, appearance?: Fields): Actor
       if (Number.isFinite(x) && Number.isFinite(y)) fireOffsets.push({ x: x!, y: y! - 15 })
     }
   }
+  // WeaponN and EliteWeaponN use the same numbered ART barrel.
+  for (const [slot, offset] of Object.entries(mounts)) {
+    if (slot.startsWith('gun:')) continue
+    const gun = lower(d['elite' + slot])
+    if (gun) mounts['gun:' + gun] ??= offset
+  }
+  const [pixelX, pixelY] = names(art.primaryfirepixeloffset).map(Number)
   const lift = Math.min(
     160,
     Math.max(16, Math.round((int(d.jumpjetheight, 500) * Math.sqrt(3 / 4) * 42.43) / 256)),
@@ -73,6 +95,7 @@ export function actorStyle(d: Section, art: Section, appearance?: Fields): Actor
     lift,
     turn: Math.max(0, Math.min(128, num(d.rot))) / 32,
     steady: yes(d.jumpjetnowobbles),
+    ...(yes(art.isanimdelayedfire) ? { delayedFire: true } : {}),
     ...(windows.length ? { windows } : {}),
     ...(lower(art.sequence) === 'gisequence' && appearance?.deathByDeployment !== false
       ? { deathByDeployment: true }
@@ -81,6 +104,9 @@ export function actorStyle(d: Section, art: Section, appearance?: Fields): Actor
     explosions: names(d.explosion).filter((id) => id !== 'none'),
     fireOffsets,
     mounts,
+    ...(Number.isFinite(pixelX) && Number.isFinite(pixelY)
+      ? { muzzleShift: { x: pixelX!, y: pixelY! } }
+      : {}),
     secondary: [lower(d.secondary), lower(d.elitesecondary)].filter(Boolean).map((id) => 'gun:' + id),
   }
 }
@@ -166,7 +192,7 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     if (yes(d.ishousecolor)) style.houseColor = true
     if (yes(d.bright)) style.bright = true
     if (yes(bullet.inviso)) style.invisible = true
-    if (yes(bullet.underwater)) style.torpedo = true
+    if (yes(bullet.underwater) || lower(bullet.image) === 'subt') style.torpedo = true
     style.infDeath = /^(oilexplosion|barrelexplosion|miragegun|psychicjab|ucpsychicjab)e?$/.test(
       id.slice(4),
     )
@@ -176,15 +202,16 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     else if (rocket) {
       style.path = 'rocket'
       style.smoke = 'v3trail'
-      if (rocket === 'v3') {
-        const g = rules.get('general') ?? {}
-        style.tilt = {
-          steps: 24,
-          pause: Math.max(0, int(g.v3rocketpauseframes)),
-          initial: num(g.v3rocketpitchinitial, 0.21),
-          final: num(g.v3rocketpitchfinal, 0.5),
-          body: num(g.v3rocketbodylength, 256),
-        }
+      // Render each cruise missile from its own voxel. Pitch changes
+      // during tilt, climb and terminal dive are independent of yaw.
+      const g = rules.get('general') ?? {}
+      const prefix = rocket === 'v3' ? 'v3rocket' : rocket
+      style.tilt = {
+        steps: 24,
+        pause: Math.max(0, int(g[prefix + 'pauseframes'])),
+        initial: num(g[prefix + 'pitchinitial'], 0.21),
+        final: num(g[prefix + 'pitchfinal'], 0.5),
+        body: num(g[prefix + 'bodylength'], 256),
       }
     } else if (bomb) style.path = nameKey === 'hornetlauncher' ? 'hornet' : 'osprey'
     else if (yes(d.issonic)) style.path = 'sonic'
@@ -193,18 +220,32 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     else if (effect === 'pulse' || effect === 'radiation') style.path = effect
     else if (effect === 'bite' || effect === 'infest') style.path = 'jump'
     if (yes(d.iselectricbolt)) {
-      Object.assign(style, { beam: 'bolt', color: '#73aaff', duration: 7 })
+      // Both primary bolts and the alternate, charged shot remain
+      // fully visible on 17 successive tactical surfaces.
+      Object.assign(style, {
+        beam: 'bolt',
+        color: yes(d.isalternatecolor) ? '#ffff50' : '#5050ff',
+        duration: 17,
+      })
     } else if (yes(d.islaser) || yes(d.disklaser)) {
       Object.assign(style, {
         beam: 'light',
         color: rgb(d.laserinnercolor) ?? '#ff3636',
-        duration: Math.max(2, Math.min(20, int(d.laserduration, 8))),
+        duration: Math.max(1, Math.min(127, int(d.laserduration, 8))),
+        ...(yes(d.isbiglaser) ? { bigLaser: true } : {}),
+        ...(!head.animlist ? { noImpact: true } : {}),
       })
     } else if (yes(d.isradbeam) || yes(d.ismagbeam) || effect === 'drain') {
       Object.assign(style, {
         beam: 'wave',
         color:
-          effect === 'erase' ? '#72ecff' : yes(d.ismagbeam) || effect === 'drain' ? '#e36dff' : '#66fa52',
+          effect === 'erase'
+            ? '#72ecff'
+            : yes(d.ismagbeam)
+              ? (rgb(voice.magnabeamcolor) ?? '#ffc8ff')
+              : effect === 'drain'
+                ? '#e36dff'
+                : '#66fa52',
         duration: 10,
       })
     } else if (weapon.mode === 'control') {
@@ -235,6 +276,13 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     if (effect === 'bomb') style.impact = 'bombcurs'
     if (effect === 'erase') style.impact = 'chronobm'
     if (effect === 'chaos') style.impact = 'cdgas'
+    if (id === 'gun:debris-large' || id === 'gun:debris-small') {
+      const raw = art.get(id === 'gun:debris-large' ? 'dbris1lg' : 'dbris1sm')
+      const expire = lower(raw?.expireanim)
+      // ART.INI references TWLT024. The stock sheet in the supplied
+      // archive and the compatibility engine's landing effect are TWLT026.
+      style.impact = expire === 'twlt024' && !art.has(expire) ? 'twlt026' : expire || 'twlt026'
+    }
     const impact = art.get(style.impact)
     if (yes(impact?.scorch) || yes(impact?.crater)) style.scorch = true
     // Shell and missile craters depend on the projected weapon, never map state.
@@ -252,6 +300,7 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     if (report) style.impactReport = lower(report)
     if (effect === 'airstrike') {
       style.path = 'strike'
+      style.targetColorAdd = laserTargetColor(rules)
       style.projectile = 'shot:bpln'
       if (!loaded.has('bpln')) bank.vehicle(style.projectile, ['bpln'])
       loaded.add('bpln')
@@ -310,7 +359,14 @@ export function effectArt(bank: Bank, art: Ini, rules: Ini) {
     bank.part('scorch:' + i, bank.find('burnt0' + i, false, true), 0, 'iso')
     bank.part('crater:' + i, bank.find('crat0' + i, false), 0, 'unit')
   }
-  const standard = rules.get('general') ?? {}
+  bank.vehicle('fx:tire', ['tire'])
+  // Theatre smudges are drawn from the rear tip of the foundation.
+  for (const prefix of ['crater', 'burnt'])
+    for (let i = 1; i <= 12; i++) {
+      const id = prefix + String(i).padStart(2, '0')
+      bank.part('ground:' + id, bank.find(id, false, true), 0, 'iso', 0, -15)
+    }
+  const standard = { ...rules.get('audiovisual'), ...rules.get('general') }
   const effects = new Map<string, string>(
     Object.entries({
       ...specialArt(rules),
@@ -371,6 +427,7 @@ export function effectArt(bank: Bank, art: Ini, rules: Ini) {
     'h2o_exp2',
     'h2o_exp3',
     'tstimpct',
+    'v3takoff',
     'v3trail',
     'bbblelrg',
     'ironfx',
@@ -390,6 +447,13 @@ export function effectArt(bank: Bank, art: Ini, rules: Ini) {
     ])
       add(id)
   }
+  for (const id of names(standard.metallicdebris)) add(id)
+  for (const d of rules.values())
+    for (const id of names(d.debrisanims)) if (yes(art.get(id)?.bouncer)) add(id)
+  for (const id of [...effects.values()]) {
+    add(lower(art.get(id)?.traileranim))
+    add(lower(art.get(id)?.expireanim))
+  }
   for (const actor of Object.values(bank.index.actors ?? {})) actor.explosions.forEach(add)
   for (const [label, id] of effects) {
     const cfg = art.get(id) ?? {}
@@ -400,6 +464,19 @@ export function effectArt(bank: Bank, art: Ini, rules: Ini) {
       const shadow = yes(cfg.shadow)
       const count = shadow ? Math.floor(sheet.length / 2) : sheet.length
       const { frames, timing } = strip(cfg, count)
+      const crater = yes(cfg.crater),
+        scorch = yes(cfg.scorch)
+      if (crater || scorch) {
+        const force = yes(cfg.forcebigcraters)
+        // 0x6B5E0E permits a 2x2 mark above 60x50, or when forced.
+        const large =
+          force ||
+          frames.some((i) => {
+            const bounds = sheet.frame(i)
+            return bounds && bounds.width > 60 && bounds.height > 50
+          })
+        timing.smudge = { crater, scorch, large, force }
+      }
       const k = 'fx:' + label
       const pal =
         id === 'smokey'

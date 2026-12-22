@@ -31,6 +31,12 @@ export function weaponSection(rules: Ini, id: string): Section | undefined {
       report: 'WeatherStrike',
       bright: 'yes',
     }
+  if (id === 'debris-large' || id === 'debris-small')
+    return { warhead: 'HE', damage: id === 'debris-large' ? '20' : '10' }
+  if (id === 'mutate-explosion') {
+    const head = rules.get('specialweapons')?.mutateexplosionwarhead
+    if (head) return { damage: '10000', warhead: head }
+  }
   if (id === 'dominator-blast' && g.dominatorwarhead)
     return { damage: g.dominatordamage ?? '1000', warhead: g.dominatorwarhead }
   if (id.endsWith('e') && missiles[id.slice(0, -1)]) return rules.get(id) ?? rules.get(id.slice(0, -1))

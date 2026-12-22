@@ -1,14 +1,31 @@
 import type { Client } from './client.js'
 import type { Point, WitnessedUnit } from '@ra2remake/engine/modules/tactics/api.js'
-import { subcell } from './motion.js'
+import { heightPixels, subcell } from './motion.js'
 
 export type EffectView = Pick<Client, 'sprites' | 'rules' | 'time' | 'notices'> &
-  Partial<Pick<Client, 'row' | 'broken'>>
-export function contact(g: EffectView, p: Point, u?: WitnessedUnit) {
+  Partial<Pick<Client, 'row' | 'broken' | 'view'>>
+export function offsetPixels(p: Point, offset?: Point) {
+  return offset
+    ? { x: p.x + (30 * (offset.x - offset.y)) / 256, y: p.y + (15 * (offset.x + offset.y)) / 256 }
+    : p
+}
+
+export function airLift(g: EffectView, u: WitnessedUnit, z = u.altitude ?? u.crash?.height) {
+  const cfg = g.rules.strategy,
+    d = cfg?.products[u.unit]
+  const height =
+    z ?? (cfg?.timing && d?.fixedWing ? (d.flightLevel ?? cfg.timing.flightLevel) : undefined)
+  return height !== undefined ? heightPixels(height) : (g.sprites.actor(u.unit)?.lift ?? 55)
+}
+export function contact(g: EffectView, p: Point, u?: WitnessedUnit, tracked = false, height?: number) {
   if (!u) return p
-  const style = g.sprites.actor(u.unit)
-  if (u.airborne) return { x: p.x, y: p.y - (style?.lift ?? 55) }
-  return g.rules.strategy?.products[u.unit]?.group === 'infantry' ? subcell(p, u.subcell) : p
+  // A homing trace already follows the current interpolated XY. Other
+  // effects must keep the position observed at the time of the event.
+  if (!tracked) p = offsetPixels(p, u.displacement)
+  if (u.airborne) return { x: p.x, y: p.y - airLift(g, u, height) }
+  return !u.displacement && g.rules.strategy?.products[u.unit]?.group === 'infantry'
+    ? subcell(p, u.subcell)
+    : p
 }
 export function fx(
   c: CanvasRenderingContext2D,

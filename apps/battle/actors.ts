@@ -1,3 +1,4 @@
+import { bunkerHeading, bunkerPosition } from '@ra2remake/engine/modules/tactics/api.js'
 import {
   paintOwner,
   turret,
@@ -7,15 +8,17 @@ import {
   makeFrame,
 } from '@ra2remake/view/apps/render/poses.js'
 export { turret, mount, rocketPose, mobilePose, makeFrame }
+import { idleLayer, layerClock, launchLayer } from '@ra2remake/view/apps/render/animation.js'
 import type { Client } from './client.js'
 import type { Sprite } from './motion.js'
 import { isWater, sparks, glow } from './particles.js'
-import { direction, readyAnimation } from './motion.js'
+import { direction, readyAnimation, damagedAt, buildingSurface, postDamaged } from './motion.js'
 
 export type ActorView = Pick<
   Client,
   'rules' | 'sprites' | 'catalog' | 'motion' | 'firing' | 'notices' | 'time' | 'tag' | 'budget'
->
+> &
+  Partial<Pick<Client, 'row'>>
 export function tracks(c: CanvasRenderingContext2D, g: ActorView, s: Sprite, now: number) {
   const r = s.row
   if (s.air || !r.combat?.moving) return
@@ -46,6 +49,19 @@ export function tracks(c: CanvasRenderingContext2D, g: ActorView, s: Sprite, now
   }
 }
 
+// Draw the interior at ground level before the unit. The matching front
+// cutout belongs in the depth-sorted pass, including in the art viewer.
+export function factoryInterior(c: CanvasRenderingContext2D, g: ActorView, s: Sprite) {
+  if (!s.open && !s.roof) return
+  const {
+      row: r,
+      pos: { x, y },
+    } = s,
+    key = 'actor:' + r.type + (s.roof ? ':roof' : ':apron')
+  if (!damagedAt(g.rules, r) || !g.sprites.draw(c, key + ':damaged', x, y, paintOwner(r)))
+    g.sprites.draw(c, key, x, y, paintOwner(r))
+}
+
 export function castShadow(
   c: CanvasRenderingContext2D,
   g: ActorView,
@@ -61,9 +77,8 @@ export function castShadow(
     s.pose = makeFrame(g, s, now)
     if (s.pose) return b.draw(c, s.pose.key + ':shadow', x, y, 0, s.pose.frame)
     if (g.tag(r.type, 'wall')) return b.draw(c, k + ':wall-shadow' + mask, x, y)
-    return (
-      (r.hp * 2 <= r.maxHp && b.draw(c, k + ':damaged:shadow', x, y)) || b.draw(c, k + ':shadow', x, y)
-    )
+    const surface = buildingSurface(g.rules, r, (key) => b.exists(key))
+    return b.draw(c, surface + ':shadow', x, y) || (surface !== k && b.draw(c, k + ':shadow', x, y))
   }
   const shot = g.firing.get(r.id)
   if (shot) {
@@ -80,11 +95,15 @@ export function castShadow(
       return true
     }
   }
+  if (r.combat?.missile) return true
   const pose = (s.pose = mobilePose(g, s, now))
   if (!s.air && b.actor(r.type)?.embeddedShadow) return true
-  const offset = Math.min(18, s.lift * 0.13)
+  // The projected hull already contains the offset due to its shape.
+  // A vehicle hoisted by a magnetron casts it directly beneath itself.
+  const offset = r.combat?.lifted ? 0 : Math.min(18, s.lift * 0.13)
   const painted = b.draw(c, pose.key + ':shadow', x + offset, y + offset * 0.42, 0, pose.frame)
   if (s.air) {
+    if (painted && b.actor(r.type)?.voxel) return true
     // SHP flight shadow strips are often entirely transparent. Keep a
     // soft contact shadow even for those, centred on the ground plane.
     const size = g.catalog[r.type]!.group === 'infantry' ? 7 : Math.min(24, 12 + s.lift * 0.08)
@@ -106,7 +125,7 @@ export function paintMobile(
     r = s.row,
     pose = s.pose ?? mobilePose(g, s, now)
   if (s.drop !== undefined)
-    b.draw(c, 'fx:parachute', x, y - 19, paintOwner(r), Math.min(38, Math.round(s.drop * 3)))
+    b.draw(c, 'fx:parachute', x, y - 19, paintOwner(r), b.sample('fx:parachute', s.drop, 'source'))
   const missile = r.combat?.missile
   const flight = missile && b.trace(missile.weapon)
   let drawn = false
@@ -115,10 +134,12 @@ export function paintMobile(
     // projected flight direction as the rocket clears the launcher.
     const angle = ((s.heading - 1) * Math.PI) / 4
     const t = missile.progress
-    const horizontal = 4 * t * (1 - t)
+    const radians = missile.pitch === undefined ? undefined : (missile.pitch * Math.PI) / 2
+    const horizontal = radians === undefined ? 4 * t * (1 - t) : Math.cos(radians)
+    const vertical = radians === undefined ? 1 - 2 * t : (Math.sqrt(3) / 2) * Math.sin(radians)
     c.save()
     c.translate(x, y)
-    c.rotate(Math.atan2((horizontal * Math.sin(angle)) / 2 - (1 - 2 * t), horizontal * Math.cos(angle)))
+    c.rotate(Math.atan2((horizontal * Math.sin(angle)) / 2 - vertical, horizontal * Math.cos(angle)))
     drawn = b.draw(c, flight.projectile + ':dir4', 0, 0, paintOwner(r))
     c.restore()
   }
@@ -131,7 +152,7 @@ export function paintMobile(
       : g.firing.get(r.id)?.signal.weapon
     const salvo = gun && g.rules.strategy?.weapons[gun]
     const rocket = gun && b.trace(gun)?.projectile
-    if (salvo && salvo.windup && rocket) {
+    if (salvo && salvo.windup && rocket && salvo.flight?.course?.initialPitch === undefined) {
       const start =
         r.combat.releaseAt !== undefined
           ? r.combat.releaseAt - salvo.windup
@@ -176,7 +197,11 @@ export function paintMobile(
     b.draw(c, 'fx:smokey', x - 2, y - 11, 0, (now + r.id) / 2)
     if (r.hp * 4 < r.maxHp) b.draw(c, 'fx:fire01', x + 5, y - 8, 0, now + r.id)
   }
-  if (r.combat?.working && b.actor(r.type)?.voxel) {
+  if (
+    (r.combat?.harvest === 'load' ||
+      (!g.rules.strategy?.timing && r.combat?.working && g.tag(r.type, 'miner'))) &&
+    b.actor(r.type)?.voxel
+  ) {
     const count = Math.floor(b.size('fx:harvest') / 8)
     if (count)
       b.draw(
@@ -185,7 +210,8 @@ export function paintMobile(
         x,
         y,
         0,
-        (7 - (Math.round(s.heading) % 8)) * count + (Math.floor(now) % count),
+        (7 - (Math.round(s.heading) % 8)) * count +
+          (Math.max(0, Math.floor(now - (g.motion.get(r.id)?.activity ?? 0))) % count),
       )
   }
   return drawn
@@ -206,9 +232,12 @@ export function paintBuilding(
     d = g.catalog[r.type]!
   const k = 'actor:' + r.type
   if (s.pose) return b.draw(c, s.pose.key, x, y, paintOwner(r), s.pose.frame)
-  const damaged = r.hp * 2 <= r.maxHp
+  const damaged = damagedAt(g.rules, r)
+  const style = b.actor(r.type)
   const name = (suffix: string) =>
-    damaged && b.exists(k + suffix + ':damaged') ? k + suffix + ':damaged' : k + suffix
+    damaged && (style?.hiddenDamaged?.includes(suffix.slice(1)) || b.exists(k + suffix + ':damaged'))
+      ? k + suffix + ':damaged'
+      : k + suffix
   const shot = g.firing.get(r.id)
   const fired =
     meta.warming ||
@@ -223,7 +252,6 @@ export function paintBuilding(
     const key = name(':' + id)
     const timing = b.animation(key)
     if (!timing || (timing.garrisoned && !meta.passengers)) return
-    if (meta.disabled && (timing.powered || d.producers.includes('aircraft'))) return
     const frame = b.sample(key, ticks, mode)
     b.draw(c, key + ':shadow', x, y, 0, frame)
     if (b.draw(c, key, x, y, paintOwner(r), frame)) drawn = true
@@ -231,43 +259,70 @@ export function paintBuilding(
   const length = (id: string) => b.duration(name(':' + id))
   if (g.tag(r.type, 'tankbunker')) {
     const tank = meta.exposedVehicle
-    const lift = now - motion.garrison
-    if (tank) layer('special2', lift)
+    const gate = meta.bunker
+    const lift = now - (gate ? gate.linked - 15 : motion.garrison)
+    if (tank) layer('special2', Math.max(0, lift))
     else if (lift < length('special4')) layer('special4', lift, 'once')
     else layer('special2', 0)
     if (tank) {
-      b.draw(c, 'actor:' + tank + ':dir' + direction(s.aim), x, y - 6, paintOwner(r))
-      turret(c, g, { ...s, heading: s.aim }, now, x, y - 6, tank)
-      layer('special', lift)
+      // A 2x2 foundation is centred half a cell along each axis from its anchor.
+      let tx = x,
+        ty = y + 15,
+        heading = s.aim,
+        aim = s.aim
+      if (gate) {
+        const turn = g.catalog[tank]?.turnRate ?? 4
+        const point = bunkerPosition(gate, r, now - 1)
+        const dx = point.x - r.x - 0.5,
+          dy = point.y - r.y - 0.5
+        tx += Math.round((dx - dy) * 30)
+        ty += Math.round((dx + dy) * 15)
+        heading = bunkerHeading(gate, r, turn, now - 1)
+        if (meta.turretFacing === undefined && now < gate.linked && !shot) aim = heading
+      }
+      b.draw(c, 'actor:' + tank + ':dir' + direction(heading), tx, ty, paintOwner(r))
+      turret(c, g, { ...s, heading, aim, building: false }, now, tx, ty, tank)
+      layer('special', Math.max(0, lift))
     } else if (lift < length('special3')) layer('special3', lift, 'once')
     else layer('special', 0)
     return drawn
   }
   // Both open-door sprites are foreground cutouts. The scene paints the
   // corresponding interior behind the departing vehicle.
-  drawn = b.draw(c, name(s.roof ? ':roofopen' : s.open ? ':open' : ''), x, y, paintOwner(r))
+  const skin = s.roof
+    ? name(':roofopen')
+    : s.open
+      ? name(':open')
+      : buildingSurface(g.rules, r, (key) => b.exists(key))
+  drawn = b.draw(c, skin, x, y, paintOwner(r))
   if (b.size(k + ':charge')) {
     if (d.special === 'strike' && launch < b.duration('fx:launch'))
       b.draw(c, 'fx:launch', x + (d.width - d.height) * 15, y, 0, b.sample('fx:launch', launch))
     const full = readyAnimation(g.rules, r)
-    const ready = now - motion.charge
-    if (!meta.disabled && launch < length('launch')) layer('launch', launch, 'once')
-    else if (full && !meta.disabled && ready < length('arming')) layer('arming', ready, 'once')
-    else if (full && !meta.disabled) layer('ready', ready - length('arming'))
+    const ready = (motion.chargePausedAt ?? now) - motion.charge
+    if (!meta.disabled && launchLayer(!!length('ready'), launch < length('launch')))
+      layer('launch', launch, 'once')
+    else if (full && ready < length('arming')) layer('arming', ready, 'once')
+    else if (full) layer('ready', ready - length('arming'))
     else layer('charge', phase)
   }
   const dock = d.producers.includes('naval')
   const active = motion.active && !meta.disabled
   const repair = g.tag(r.type, 'depot') || (d.marine && !!length('special2'))
-  const layers = b.actor(r.type)?.layerOrder ?? []
+  const layers = style?.layerOrder ?? []
+  const reactor = !!d.extraPower && g.tag(r.type, 'bio')
+  const charging = !!style?.delayedFire && !meta.disabled && fired >= 0 && fired < length('special')
   for (const label of layers) {
-    if (dock && !active) {
-      layer(label, 0, 'once')
-      continue
-    }
+    if (!idleLayer(label, reactor, !!meta.passengers, charging)) continue
     if (repair && active && label === 'anim0') continue
-    if (g.tag(r.type, 'yard') && label === 'anim1') layer(label, 0, 'once')
-    else layer(label, phase + (r.id % 23))
+    const timing = b.animation(name(':' + label))
+    if (!timing) continue
+    const start =
+      reactor && (label === 'anim1' || label === 'anim2')
+        ? Math.max(motion.layerStart, motion.garrison)
+        : motion.layerStart
+    const clock = layerClock(timing, now - start, phase, motion.powerLost)
+    if (clock !== undefined) layer(label, clock)
   }
   if (g.tag(r.type, 'yard')) {
     const complete = g.notices.findLast(
@@ -281,13 +336,22 @@ export function paintBuilding(
       const age = now - complete.tick - (g.catalog[complete.signal.unit]?.buildup ?? 0)
       if (age < length('anim5')) layer('anim5', age, 'once')
     }
+  } else if (dock && active) {
+    // Ship launch and the opening of a repair share the crane. Its
+    // ProductionAnim runs once over the gate interval, never on top
+    // of the service arm or its welding loop.
+    const age = meta.working ? work : now - (meta.gate?.start ?? motion.activity)
+    const span = d.gateTime ?? length('anim5')
+    if (age < span) layer('anim5', (age * length('anim5')) / span, 'once')
   } else if (active) layer('anim5', work, 'loop')
   if (!meta.disabled) {
     if (repair) {
-      if (active) {
-        if (work < length('special')) layer('special', work, 'once')
-        else layer('special2', work - length('special'), 'loop')
-      } else if (!dock && work < length('special3')) layer('special3', work, 'once')
+      const service = work - (dock && length('anim5') ? (d.gateTime ?? length('anim5')) : 0)
+      if (active && (!dock || meta.working)) {
+        if (service >= length('special')) layer('special2', service - length('special'), 'loop')
+        else if (service >= 0) layer('special', service, 'once')
+      } else if (!active && work < length('special3') && (!dock || motion.serviced))
+        layer('special3', work, 'once')
     } else if (g.tag(r.type, 'refinery') || g.tag(r.type, 'grinder')) {
       const event = g.notices.findLast(
         (e) =>
@@ -299,20 +363,29 @@ export function paintBuilding(
           e.signal.y >= r.y - 1 &&
           e.signal.y <= r.y + d.height,
       )
-      if (event && now - event.tick < length('special')) layer('special', now - event.tick, 'once')
+      if (event) {
+        const limit =
+          event.signal.type === 'battle:notice' && event.signal.kind === 'harvest:delivered'
+            ? g.rules.strategy?.timing?.departureDelay
+            : undefined
+        const age = now - event.tick
+        if (age >= 0 && age < Math.min(length('special'), limit ?? Infinity))
+          layer('special', age, 'once')
+      }
     } else if (fired < length('special')) layer('special', fired, 'once')
     else if (active && length('special')) layer('special', work, 'loop')
   }
   turret(c, g, s, now, x, y)
-  if (damaged) {
-    const offsets = b.actor(r.type)?.fireOffsets
-    const spots = offsets?.length ? offsets : [{ x: -9, y: -6 }]
-    const count = Math.max(1, Math.ceil(spots.length * (1 - r.hp / r.maxHp)))
-    for (let i = 0; i < count; i++) {
-      const spot = spots[i]!,
-        t = now + r.id + 13 * i
-      b.draw(c, i % 2 ? 'fx:fire02' : 'fx:fire01', x + spot.x, y + spot.y, 0, t * 0.65)
-      b.draw(c, 'fx:smokey', x + spot.x, y + spot.y - 22, 0, t * 0.5)
+  if (damaged && (!style?.windows?.length || postDamaged(g.rules, r))) {
+    // Occupation-capable buildings start fires at ConditionRed.
+    // Vary the initial frame without using the simulation's random stream.
+    const spots = style?.fireOffsets ?? []
+    for (let i = 0; i < spots.length; i++) {
+      const spot = spots[i]!
+      const seed = (r.id * 37 + 13 * i) >>> 0
+      const fire = 'fx:fire0' + (1 + (seed % 3))
+      const t = now - motion.layerStart + (seed % 60)
+      b.draw(c, fire, x + spot.x, y + spot.y, 0, b.sample(fire, t, 'loop'))
     }
   }
   return drawn
@@ -328,7 +401,7 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
     m = r.combat!,
     key = 'actor:' + r.type
   const x = Math.round(pos.x),
-    y = Math.round(pos.y) - Math.round(s.lift)
+    y = Math.round(pos.y - s.lift)
   const since = now - (g.motion.get(r.id)?.attached ?? 0)
   const struggle =
     m.attached === 'grapple'
@@ -340,7 +413,7 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
   const paint = () => {
     if (s.building && g.tag(r.type, 'wall')) {
       visible =
-        b.draw(c, key + (r.hp * 2 <= r.maxHp ? ':ruin' : ':wall') + wall, x, y, paintOwner(r)) ||
+        b.draw(c, key + (damagedAt(g.rules, r) ? ':ruin' : ':wall') + wall, x, y, paintOwner(r)) ||
         b.draw(c, key, x, y, paintOwner(r))
     } else if (s.building) visible = paintBuilding(c, g, s, now, x, y)
     else visible = paintMobile(c, g, s, now, x + struggle, y)
@@ -363,8 +436,7 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
   if (m.moving && !m.disabled && isWater(g, r) && !s.air)
     b.draw(c, 'fx:ripple', x, y, 0, b.sample('fx:ripple', now, 'loop'))
   if (m.draining) b.draw(c, 'fx:drain', x, y - 14, 0, b.sample('fx:drain', now, 'loop'))
-  if (m.lifted || m.attached === 'infestation') b.flush()
-  if (m.lifted) glow(c, { x, y: pos.y }, 14, '#d057ff', 0.32 + 0.12 * Math.sin(now * 0.4))
+  if (m.attached === 'infestation') b.flush()
   if (m.attached === 'grapple') {
     const k = 'fx:sqdg_' + ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'][(m.facing + 1) % 8]
     // SQDG contains one grab and two rocking strips. Each strip stores

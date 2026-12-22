@@ -1,8 +1,16 @@
 import { mapTitle, warningText } from './captions.js'
 import { tr, language, localTable } from '@ra2remake/view/mods/language.js'
 import { announce } from './feedback.js'
+import { DisplayValue, Sweeps, stagedCost, sweep } from './hud.js'
 import { research, type Narrate } from './research.js'
-import { lanes, building, unitLane, startsVeteran } from '@ra2remake/engine/modules/tactics/api.js'
+import {
+  lanes,
+  productionBatchLimit,
+  queueLimit,
+  building,
+  unitLane,
+  startsVeteran,
+} from '@ra2remake/engine/modules/tactics/api.js'
 import type { Lane, Row } from '@ra2remake/engine/modules/tactics/api.js'
 import { Client, button, clock, element, countryName, powers, select } from './client.js'
 const groups: Lane[][] = [
@@ -21,7 +29,6 @@ const captions = localTable(() => [
   tr('海军'),
   tr('武器'),
 ])
-const angle = (n: number) => Math.round(n * 360)
 function addVeil(item: HTMLElement) {
   const art = document.createElement('span')
   art.className = 'product-art'
@@ -29,7 +36,7 @@ function addVeil(item: HTMLElement) {
   if (icon) art.append(icon)
   const veil = document.createElement('span')
   veil.className = 'veil'
-  art.append(veil)
+  item.append(veil)
   item.prepend(art)
 }
 const number = (value: number) => value.toLocaleString(language)
@@ -51,6 +58,15 @@ function attribute(node: Element, name: string, value: string) {
 }
 export class Panel {
   leftShift = false
+  leftCtrl = false
+  private get batchSize() {
+    return this.leftCtrl ? productionBatchLimit : this.leftShift ? 5 : 1
+  }
+  private readonly sweeps = new Sweeps()
+  private funds?: DisplayValue
+  private lastTick = -1
+  private shown = -1
+  private lastCashSound = -Infinity
   private menu = ''
   private publicState = ''
   private lastChoice = ''
@@ -129,6 +145,25 @@ export class Panel {
   private views = ''
   private lastSeat = ''
   private authority = ''
+  animate(at: number, fraction = 0) {
+    const g = this.game
+    const stopped = g.paused || g.match.ended
+    if (stopped) fraction = 0
+    const credits = g.budget.credits - stagedCost(g.budget, fraction)
+    if (this.funds) {
+      this.funds.set(credits, at, stopped)
+      const value = Math.round(this.funds.at(at))
+      if (value !== this.shown) {
+        if (this.shown >= 0 && !stopped && at - this.lastCashSound >= 75) {
+          g.sound(value > this.shown ? 'creditup' : 'creditdown', { bus: 'ui', cooldown: 65 })
+          this.lastCashSound = at
+        }
+        this.shown = value
+        update('credits', number(value))
+      }
+    }
+    this.sweeps.draw(at, fraction)
+  }
   sync() {
     const g = this.game,
       h = g.budget
@@ -156,6 +191,12 @@ export class Panel {
       this.lastSeat = ''
     }
     const seat = String(g.focus)
+    if (this.lastSeat !== seat || g.time < this.lastTick || g.time > this.lastTick + g.rules.tickRate) {
+      this.funds = new DisplayValue(h.credits - stagedCost(h, 0), performance.now())
+      this.shown = -1
+      this.menu = ''
+    }
+    this.lastTick = g.time
     if (this.lastSeat !== seat) {
       this.lastSeat = seat
       document.documentElement.style.setProperty('--accent', g.colors[g.player]!)
@@ -165,14 +206,11 @@ export class Panel {
     const authority = [g.observer, g.match.ended, g.auto].join('/')
     if (this.authority !== authority) {
       this.authority = authority
-      button('bot').disabled =
-        !!g.online || g.observer || g.match.ended || g.match.strategies[0] === 'manual'
-      button('bot').title = g.observer ? tr('其他位置只能由 BOT 控制') : tr('B 切换一号位托管')
       for (const id of ['sell', 'repair']) button(id).disabled = g.auto || g.match.ended
       for (const id of ['commands', 'jobs'])
         element(id)?.toggleAttribute('inert', g.auto || g.match.ended)
     }
-    update('credits', number(h.credits))
+    if (this.shown < 0) this.animate(performance.now())
     update('clock', clock(g.time, g.rules.tickRate))
     update('power', h.demand + ' / ' + h.supply)
     const max = Math.max(h.demand, h.supply, 100) * 1.17
@@ -183,17 +221,13 @@ export class Panel {
       'status',
       g.match.replay
         ? tr('录像视角')
-        : g.observer && (g.online || g.defeated)
+        : g.observer
           ? tr('观战中')
           : h.eliminated
             ? tr('已淘汰')
-            : g.observer
-              ? tr('BOT 视角')
-              : h.low
-                ? tr('电力不足')
-                : g.auto
-                  ? tr('电脑托管')
-                  : tr('手动指挥'),
+            : h.low
+              ? tr('电力不足')
+              : tr('手动指挥'),
     )
     update(
       'harvest',
@@ -202,8 +236,11 @@ export class Panel {
         : tr('采集 {0}', number(h.harvested)),
     )
     update('kills', tr('击毁 {0}', h.killed))
-    update('radarText', h.low ? tr('电力不足') : tr('雷达未连接'))
-    element('standby').hidden = h.radar
+    update(
+      'radarText',
+      h.storm === 'active' ? tr('闪电风暴干扰') : h.low ? tr('电力不足') : tr('雷达未连接'),
+    )
+    element('standby').hidden = h.radar && h.storm !== 'active'
     for (const id of ['sell', 'repair']) button(id).classList.toggle('active', g.tool === id)
     update(
       'pause',
@@ -211,20 +248,18 @@ export class Panel {
     )
     button('pause').title = g.match.ended
       ? g.match.replay
-        ? tr('从头播放，空格')
-        : tr('查看战斗报告，空格')
-      : tr('暂停或继续，空格')
+        ? tr('从头播放，P')
+        : tr('查看战斗报告，P')
+      : tr('暂停或继续，P')
     element('paused').hidden = !!g.match.replay || !g.paused || g.match.ended
     for (const [key, enabled] of [
-      ['bot', g.auto],
       ['follow', g.follow],
-      ['fog', g.shroud],
       ['pause', g.paused],
       ['sound', !g.quiet],
     ] as const)
       button(key).classList.toggle('active', enabled)
     update('sound', g.quiet ? tr('静音') : tr('音效'))
-    update('fog', g.shroud ? tr('遮罩') : tr('地形'))
+    this.squads()
     this.countdown()
     this.catalog()
     this.progress()
@@ -239,7 +274,7 @@ export class Panel {
       const left = d.charge - charge
       const time = clock(left, g.rules.tickRate, true)
       const state = r.combat?.construction
-        ? tr('施工中')
+        ? tr(r.combat.construction.reverse ? '出售中' : '施工中')
         : paused
           ? tr('暂停 {0}', time)
           : left
@@ -285,7 +320,12 @@ export class Panel {
       u = g.rules.units[id]!
     const extra: string[] = []
     if (d.power) extra.push(tr('电力 {0}{1}', d.power > 0 ? '+' : '', d.power))
-    if (startsVeteran(g.budget, d)) extra.push(tr('★ 渗透奖励 · 以老兵出厂'))
+    if (startsVeteran(g.budget, d))
+      extra.push(
+        d.veteranCountries?.includes(g.budget.country)
+          ? tr('★ 以老兵出厂')
+          : tr('★ 渗透奖励 · 以老兵出厂'),
+      )
     if (d.storage) extra.push(tr('载量 {0}', d.storage))
     if (d.special) extra.push(this.abilityName(id))
     if (u.weapons.length)
@@ -354,6 +394,7 @@ export class Panel {
     if (this.menu !== key) {
       this.menu = key
       this.icons.clear()
+      this.sweeps.clear()
       const grid = element('catalog')
       grid.replaceChildren()
       element('tip').hidden = true
@@ -361,7 +402,7 @@ export class Panel {
         const item = make(
           '',
           () => {
-            g.product(type, false, this.leftShift ? 5 : 1)
+            g.product(type, false, this.batchSize)
             this.sync()
           },
           grid,
@@ -371,7 +412,7 @@ export class Panel {
         item.setAttribute('aria-label', g.label(type))
         item.oncontextmenu = (e) => {
           e.preventDefault()
-          g.product(type, true)
+          g.product(type, true, this.batchSize)
           this.sync()
         }
         item.onmousemove = (e) => {
@@ -424,8 +465,21 @@ export class Panel {
         job = list.find((t) => t.type === id)
       const label = g.label(id) + (startsVeteran(h, d) ? tr(' · 老兵') : '')
       const atLimit = h.locked[id] === 'BUILD_LIMIT' || h.locked[id] === 'NO_PAD'
-      item.classList.toggle('limited', atLimit && !job)
-      attribute(item, 'aria-disabled', String(atLimit && !job))
+      const blocked = building(d) && list.length > 0 && !job
+      item.classList.toggle('blocked', blocked)
+      item.disabled = blocked
+      item.classList.toggle('limited', atLimit && !job && !blocked)
+      item.toggleAttribute('data-queued', !!job)
+      attribute(
+        item,
+        'aria-disabled',
+        String(
+          blocked ||
+            job?.offline ||
+            (!job?.paused && !building(d) && (atLimit || list.length >= queueLimit(d.group as Lane))) ||
+            (atLimit && !job),
+        ),
+      )
       attribute(
         item,
         'aria-label',
@@ -441,12 +495,10 @@ export class Panel {
       const count = list.filter((t) => t.type === id).length,
         done = job ? job.work / (d.time * 1000) : 0
       const veil = item.querySelector<HTMLElement>('.veil')!
-      veil.style.background =
-        job && done < 1
-          ? 'conic-gradient(from 0deg at 50% 50%, transparent 0deg ' +
-            angle(done) +
-            'deg,#000a 0deg 360deg)'
-          : ''
+      if (job && list[0] === job) {
+        const { base, rate } = sweep(h, d.group as Lane, d.time * 1000)
+        this.sweeps.sample(veil, base, rate)
+      } else this.sweeps.sample(veil, job ? done : 1)
       content(item.querySelector('.count')!, count > 0 ? String(count) : '')
       item.classList.toggle('on-hold', !!job?.paused)
       content(
@@ -465,10 +517,20 @@ export class Panel {
       item.classList.toggle('active', g.build === id)
     }
   }
+  private blockedWeapon(r: Row) {
+    const g = this.game,
+      kind = g.catalog[r.type]!.special
+    if (kind === 'storm' && g.budget.storm) return tr('闪电风暴进行中')
+    if (kind === 'control' && g.budget.dominatorUntil) return tr('心灵控制器效果正在发动')
+    return ''
+  }
+  private abilityPaused(r: Row) {
+    return (r.own?.status?.abilityPaused ?? r.combat?.disabled) || !!r.combat?.construction
+  }
   private armable(r: Row) {
     return (
-      !r.combat?.disabled &&
-      !r.combat?.construction &&
+      !this.blockedWeapon(r) &&
+      !this.abilityPaused(r) &&
       r.own!.status!.charge >= this.game.catalog[r.type]!.charge
     )
   }
@@ -497,6 +559,7 @@ export class Panel {
     if (this.menu !== key) {
       this.menu = key
       this.icons.clear()
+      this.sweeps.clear()
       grid.replaceChildren()
       element('tip').hidden = true
       if (!launchers.length) {
@@ -527,29 +590,42 @@ export class Panel {
         d = g.catalog[r.type]!,
         ready = this.armable(r)
       const left = Math.max(0, d.charge - r.own!.status!.charge)
-      const label = ready
-        ? tr('就绪')
-        : r.combat?.construction
-          ? tr('施工中')
-          : r.combat?.disabled
-            ? tr('暂停')
-            : clock(left, g.rules.tickRate, true)
+      const blocked = this.blockedWeapon(r)
+      item.dataset.blocked = blocked
+      const label =
+        blocked && !left
+          ? tr('暂停')
+          : ready
+            ? tr('就绪')
+            : r.combat?.construction
+              ? tr(r.combat.construction.reverse ? '出售中' : '施工中')
+              : this.abilityPaused(r)
+                ? tr('暂停')
+                : clock(left, g.rules.tickRate, true)
       item.classList.toggle('ready', ready)
       item.classList.toggle('active', g.launcher === r.id)
       item.disabled = !ready
       const tip =
-        this.abilityName(r.type) + ' · ' + g.label(r.type) + ' (' + r.x + ', ' + r.y + ') · ' + label
+        this.abilityName(r.type) +
+        ' · ' +
+        g.label(r.type) +
+        ' (' +
+        r.x +
+        ', ' +
+        r.y +
+        ') · ' +
+        (blocked || label)
       if (item.title !== tip) {
         item.title = tip
         item.setAttribute('aria-label', tip)
       }
       const tag = item.querySelector('.price')!
       if (tag.textContent !== label) tag.textContent = label
-      item.querySelector<HTMLElement>('.veil')!.style.background = left
-        ? 'conic-gradient(from 0deg at 50% 50%, transparent 0deg ' +
-          angle(1 - left / d.charge) +
-          'deg,#0006 0deg 360deg)'
-        : ''
+      this.sweeps.sample(
+        item.querySelector<HTMLElement>('.veil')!,
+        left ? 1 - left / d.charge : 1,
+        left && !this.abilityPaused(r) ? 1 / d.charge : 0,
+      )
     }
   }
   private progress() {
@@ -568,7 +644,7 @@ export class Panel {
       const j = h.queues[lane][0]
       if (!j) continue
       const d = g.catalog[j.type]!,
-        done = j.work / (d.time * 1000)
+        done = sweep(h, lane, d.time * 1000).base
       entries.push({
         key: lane + j.type,
         title: g.label(j.type),
@@ -588,7 +664,7 @@ export class Panel {
           if (j.paused || (done >= 1 && building(d))) g.product(j.type)
           else g.tab = groups.findIndex((l) => l.includes(lane))
         },
-        cancel: () => g.product(j.type, true),
+        cancel: () => g.product(j.type, true, this.batchSize),
       })
     }
     const key = entries.map((e) => e.key + e.label).join('|')
@@ -610,6 +686,46 @@ export class Panel {
       }
     }
   }
+  private squadKey = ''
+  private squads() {
+    const g = this.game,
+      host = element('squads')
+    const squads = [] as { key: string; title: string; count: number; active: boolean }[]
+    if (!g.auto)
+      for (const digit of '1234567890') {
+        const ids = g.groups.get(g.player + ':' + digit)
+        if (!ids) continue
+        const visible = ids.filter((id) => g.row(id)?.own)
+        if (!visible.length) continue
+        const first = g.row(visible[0]!)!
+        squads.push({
+          key: digit,
+          title: g.label(first.type),
+          count: visible.length,
+          active: g.selected.size === visible.length && visible.every((id) => g.selected.has(id)),
+        })
+      }
+    const key = JSON.stringify(squads)
+    if (this.squadKey === key) return
+    this.squadKey = key
+    host.replaceChildren()
+    for (const s of squads) {
+      const b = make(
+        '',
+        () => {
+          g.group(s.key)
+          this.sync()
+        },
+        host,
+      )
+      const n = document.createElement('b'),
+        label = document.createElement('span')
+      n.textContent = s.key
+      label.textContent = s.title
+      b.append(n, label, ' ×' + s.count)
+      b.classList.toggle('active', s.active)
+    }
+  }
   private selected() {
     const g = this.game,
       rows = g.choices,
@@ -621,8 +737,7 @@ export class Panel {
       advance: tr('选择攻击移动终点'),
       rally: tr('指定集结点'),
       move: tr('指定移动位置'),
-      enter: tr('选择目标建筑或载具'),
-      disguise: tr('选择要模仿的敌方步兵'),
+      beacon: tr('点击地图放置信标'),
       harvest: tr('选择矿区'),
       special: g.origin ? tr('指定传送目的地') : tr('选择技能目标'),
     }
@@ -639,9 +754,7 @@ export class Panel {
     update(
       'condition',
       g.auto
-        ? g.observer
-          ? tr('仅供观察 · 无法下令')
-          : tr('按 B 切换手动指挥')
+        ? tr('仅供观察 · 无法下令')
         : (hint[g.tool] ??
             (!r
               ? tr('左键选择或下令 · 右键取消')
@@ -732,10 +845,8 @@ export class Panel {
         action(tr('进攻'), 'A', () => g.selectTool('advance'))
         action(tr('停止'), 'S', () => g.command('stop'))
       }
-      if (d.group === 'infantry') action(tr('进入'), 'I', () => g.selectTool('enter'))
-      if (g.owned.some((u) => g.tag(u.type, 'disguise')))
-        action(tr('伪装'), 'X', () => g.selectTool('disguise'))
-      if (g.canRally(r)) action(tr('集结'), 'P', () => g.selectTool('rally'))
+      if (mobile) action(tr('散开'), 'X', () => g.scatter())
+      if (g.canRally(r)) action(tr('集结'), 'I', () => g.selectTool('rally'))
       if (d.worker || (g.tag(r.type, 'miner') && !g.tag(r.type, 'worker') && mobile)) {
         action(tr('采矿'), 'N', () => g.command('harvest'))
         action(tr('回仓'), 'U', () => g.command('return'))
@@ -756,6 +867,7 @@ export class Panel {
       if (s.awaitingFunds) detail += tr('  等待维修资金')
       else if (s.repairing) detail += tr('  维修中')
       else if (s.repairSuppressed) detail += tr('  已停修')
+      else if (r.combat?.construction?.reverse) detail += tr('  出售中 +{0}', s.saleValue ?? 0)
       else if (r.combat?.construction) detail += tr('  施工中')
       else if (s.mission?.kind === 'escort') detail += tr('  跟随中')
     }

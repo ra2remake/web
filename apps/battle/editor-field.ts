@@ -86,7 +86,7 @@ export function terrain(s: Studio, desk: HTMLElement) {
     brushes = box('two tools'),
     terrain = box('two tools')
   const size = input(1, 'number', 1, 16),
-    amount = input(10, 'number', 1, 12),
+    amount = input(10, 'number', 1, 11),
     level = input(0, 'number', 0, 31),
     hp = input(256, 'number', 1, 256)
   const unit = input(s.selection.unit ?? Object.keys(s.data.tables.units ?? {})[0] ?? '')
@@ -243,7 +243,7 @@ export function terrain(s: Studio, desk: HTMLElement) {
       unit
         ? unit.type + ' · ' + (unit.slot === undefined ? tr('中立') : tr('玩家 {0}', unit.slot + 1))
         : '',
-      deposit ? (deposit.kind === 'ore' ? tr('矿石') : tr('宝石')) + ' × ' + deposit.amount : '',
+      deposit ? (deposit.kind === 'ore' ? tr('矿石') : tr('宝石')) + ' × ' + (deposit.amount - 1) : '',
       decor?.name,
     ]
       .filter(Boolean)

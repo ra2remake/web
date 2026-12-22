@@ -2,9 +2,10 @@ import type { OnlineSeat } from '@ra2remake/client/index.js'
 import { seatView, defeatViews } from '@ra2remake/view/apps/seat.js'
 import { Selection } from '@ra2remake/view/apps/render/selection.js'
 import type { LocalNames } from '@ra2remake/view/apps/bridge.js'
+import { FieldSignals, scatterOrders } from './field-commands.js'
 import { tr, caption, resolveText, localTable } from '@ra2remake/view/mods/language.js'
 import { Drafts } from './plans.js'
-import { trimEffects, type Effect } from './effect-history.js'
+import { Exhaust, trimEffects, type Effect } from './effect-history.js'
 import { advanceIdleBuilding, updateMotion } from './motion.js'
 import type { Motion } from './motion.js'
 import { announce, signalSound, changedUnit, reply, globalSound } from './feedback.js'
@@ -21,7 +22,13 @@ import { localMatch } from '@ra2remake/engine/apps/local-match.js'
 import type { LocalMatch, Options } from '@ra2remake/engine/apps/local-match.js'
 import type { Briefing } from '@ra2remake/engine/apps/briefing.js'
 import type { Textures } from './textures.js'
-import { building, unitLane } from '@ra2remake/engine/modules/tactics/api.js'
+import {
+  acceptsRally,
+  building,
+  queueLimit,
+  unitLane,
+  wreckBlasts,
+} from '@ra2remake/engine/modules/tactics/api.js'
 
 export type { Entry } from '@ra2remake/view/apps/bridge.js'
 export interface GameData {
@@ -41,33 +48,65 @@ export type Tool =
   | 'repair'
   | 'advance'
   | 'rally'
-  | 'disguise'
+  | 'beacon'
   | 'special'
   | 'move'
-  | 'enter'
   | 'harvest'
 export const element = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T
 export const button = (id: string) => element<HTMLButtonElement>(id)
 export const input = (id: string) => element<HTMLInputElement>(id)
 export const select = (id: string) => element<HTMLSelectElement>(id)
+const characters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const typing = new WeakMap<
+  Element,
+  { start: number; step: number; text: string; ends: number[]; count: number }
+>()
+
+// Leave the complete line in the DOM for assistive technology, deduplication
+// and line wrapping. Reveal whole graphemes, including compound emoji.
+export function typeMessages(at: number, sound: SoundSink) {
+  let bleep = false
+  for (const line of element('notifications').children) {
+    const entry = typing.get(line)
+    if (!entry) continue
+    const count = Math.min(entry.ends.length, 1 + Math.floor((at - entry.start) / entry.step))
+    if (count <= entry.count) continue
+    const end = entry.ends[count - 1]!
+    line.firstChild!.textContent = entry.text.slice(0, end)
+    line.lastChild!.textContent = entry.text.slice(end)
+    entry.count = count
+    if (count === entry.ends.length) typing.delete(line)
+    if (at - entry.start < count * entry.step && entry.text.slice(0, end).trimEnd().length === end)
+      bleep = true
+  }
+  if (bleep) sound('textbleep', { bus: 'ui', cooldown: 38 })
+}
+
 export function say(text: string, alarm = false, chat = false) {
   const box = element('notifications')
   if (!chat && box.lastChild?.textContent === text) return
   const line = document.createElement('div')
-  line.textContent = text
+  const ends = Array.from(characters.segment(text), ({ index, segment }) => index + segment.length)
+  const step = Math.min(46, 3000 / Math.max(1, ends.length))
+  const remaining = document.createElement('span')
+  remaining.style.visibility = 'hidden'
+  remaining.textContent = text
+  line.setAttribute('aria-label', text)
+  line.append(document.createTextNode(''), remaining)
+  typing.set(line, { start: performance.now(), step, text, ends, count: 0 })
   if (alarm) line.className = 'alarm'
   if (chat) line.className = 'chat'
   box.append(line)
   while (box.childNodes.length > 5) box.firstChild?.remove()
-  setTimeout(() => line.remove(), 4800)
+  setTimeout(() => line.remove(), 9600 + ends.length * step)
 }
 export const errorNames: Record<string, string> = localTable(() => ({
   INVALID_PLAN: tr('规划指令格式或坐标无效'),
   PLAN_CONSUMED: tr('消耗自身后不能继续规划'),
   PLAN_PASSENGER: tr('进驻后只可再规划一步'),
   BAD_RALLY: tr('这里不能设置集结点'),
-  INVALID_DISGUISE: tr('请选择可见的敌方步兵'),
+  INVALID_DISGUISE: tr('请选择可见的己方或敌方步兵'),
   INVALID_ACTOR: tr('无法指挥这个单位'),
   INVALID_TARGET: tr('目标不在视野内'),
   SITE_BLOCKED: tr('无法在此处建造或展开'),
@@ -79,6 +118,8 @@ export const errorNames: Record<string, string> = localTable(() => ({
   EXIT_BLOCKED: tr('出口受阻'),
   QUEUE_FULL: tr('生产队列已满'),
   NOT_READY: tr('尚未就绪'),
+  DOMINATOR_BUSY: tr('心灵控制器效果正在发动'),
+  STORM_BUSY: tr('闪电风暴进行中'),
   NO_WEAPON: tr('武器无法攻击该目标'),
   NO_AMMO: tr('弹药已耗尽，需要返回停机坪补给'),
   NO_PAD: tr('停机位已满'),
@@ -106,7 +147,7 @@ export { countryName } from '@ra2remake/view/mods/labels.js'
 // Playback rate affects the live match and the review equally. Rules and
 // durations in saved commands remain expressed in simulation ticks.
 export function playbackRate(tickRate: number, speed: number) {
-  return 2 * tickRate * speed
+  return tickRate * speed
 }
 
 export function clock(ticks: number, tickRate: number, countdown = false) {
@@ -114,12 +155,42 @@ export function clock(ticks: number, tickRate: number, countdown = false) {
   return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0')
 }
 export class Client {
+  readonly signals: FieldSignals
+  scatter() {
+    if (this.auto || this.match.ended) return
+    const moves = scatterOrders(this)
+    if (moves.size) reply(this, 'move', [...moves.keys()])
+    for (const [u, p] of moves) this.send('order:move', { entity: u.id, ...p })
+    this.cancel()
+  }
+  group(digit: string, write = false) {
+    if (this.auto) return
+    const key = this.player + ':' + digit
+    if (write) {
+      if (this.owned.length)
+        this.groups.set(
+          key,
+          this.owned.map((u) => u.id),
+        )
+      return
+    }
+    const ids = this.groups.get(key)?.filter((id) => this.row(id)?.own)
+    if (!ids?.length) return
+    this.cancel()
+    this.selected.clear()
+    for (const id of ids) this.selected.add(id)
+    reply(this, 'select')
+  }
+
   private seat: ReturnType<typeof seatView>
   readonly match: LocalMatch
   readonly rules: Rules
   readonly labels: Fields
   readonly publicMap: Briefing
-  readonly selected = new Selection()
+  readonly selected = new Selection((id) => {
+    const row = this.row(id)
+    return !!row && !this.tag(row.type, 'unselectable')
+  })
   readonly drafts = new Drafts()
   private readonly memories = new Map<number, SeatMemory>()
   private memory!: SeatMemory
@@ -142,6 +213,7 @@ export class Client {
     return this.memory.ore
   }
   readonly notices: Effect[] = []
+  readonly exhaust = new Exhaust()
   readonly scars = new Map<number, Point & { at: number; image: string; scale: number }>()
   readonly firing = new Map<number, { tick: number; signal: Extract<Signal, { type: 'battle:trace' }> }>()
   private current = new Map<number, Row>()
@@ -171,23 +243,27 @@ export class Client {
   }
   player = 1
   focus = 1
+  readonly savedShroud?: boolean
+  get spectating() {
+    return !this.online && !this.match.replay && this.match.automated(this.localPlayer)
+  }
   defeated = false
+  private readonly localPlayer: number
   private defeatMode: 'all' | 'team' = 'team'
   get perspectives(): readonly number[] {
     if (this.online) return this.online.grant.choices
+    if (this.spectating) return [0, ...this.match.players]
     return this.defeated
-      ? defeatViews(
-          this.match.players,
-          this.rules.map.match!.teams,
-          this.match.players[0]!,
-          this.defeatMode,
-        )
-      : this.match.players
+      ? defeatViews(this.match.players, this.rules.map.match!.teams, this.localPlayer, this.defeatMode)
+      : this.match.replay
+        ? this.match.players
+        : [this.localPlayer]
   }
   tool: Tool = 'select'
   build = ''
   launcher = 0
   origin: Point | undefined
+  originTick = 0
   tab = 0
   paused = false
   shroud = true
@@ -212,9 +288,12 @@ export class Client {
     readonly online?: OnlineSeat,
   ) {
     sprites.alias(data.actorAliases ?? {})
-    this.player = online?.start.player ?? 1
     this.match = online?.match ?? localMatch(data.packs, data.id, seed, auto, options)
+    this.localPlayer =
+      this.match.players.find((id) => !this.match.automated(id)) ?? this.match.players[0]!
+    this.player = online?.start.player ?? this.localPlayer
     this.rules = this.match.rules
+    this.signals = new FieldSignals(this)
     this.labels = this.match.labels
     this.publicMap = this.match.terrain
     const notes = this.match.initialNotes()
@@ -231,11 +310,13 @@ export class Client {
     this.warnings = [...data.warnings, ...ground.warnings, ...sprites.warnings]
     if (this.match.presentationChanged) this.warnings.push('表现资源与记录版本有差异，已使用本地资源。')
     if (record(notes)) {
+      if (typeof notes.shroud === 'boolean') this.savedShroud = notes.shroud
       const player = integer(notes.player, 'seat', 1, this.match.players.length)
       this.defeated =
         !online &&
+        !this.spectating &&
         !this.match.replay &&
-        !!this.match.observe(this.match.players[0]!).query().info.economy?.eliminated
+        !!this.match.observe(this.localPlayer).query().info.economy?.eliminated
       const saved = notes.overview === true ? 0 : player
       this.switchTo(this.perspectives.includes(saved) ? saved : this.perspectives[0]!)
       check(Array.isArray(notes.selected), 'INVALID_SELECTION')
@@ -250,7 +331,7 @@ export class Client {
           zoom: integer(z, 'zoom', 500, 2500) / 1000,
         }
       }
-    } else this.switchTo(online?.grant.focus ?? this.player)
+    } else this.switchTo(online?.grant.focus ?? (this.spectating ? 0 : this.player))
     if (online) {
       online.onView = () => {
         this.player = online.output.player
@@ -271,6 +352,7 @@ export class Client {
     return {
       player: this.player,
       overview: this.focus === 0,
+      shroud: this.shroud,
       defeatMode: this.defeatMode,
       selected: [...this.selected],
       tab: this.tab,
@@ -321,7 +403,9 @@ export class Client {
   get observer() {
     return (
       !!this.match.replay ||
-      (this.online ? this.online.grant.readOnly : this.defeated || this.player !== this.match.players[0])
+      (this.online
+        ? this.online.grant.readOnly
+        : this.spectating || this.defeated || this.player !== this.localPlayer)
     )
   }
   get time() {
@@ -368,6 +452,7 @@ export class Client {
     this.cancel()
     this.selected.clear()
     this.notices.length = 0
+    this.exhaust.clear()
     this.scars.clear()
     this.firing.clear()
     this.motion.clear()
@@ -376,6 +461,8 @@ export class Client {
     this.stuck = false
     this.arrivals.clear()
     this.player = player
+    this.signals.selected = 0
+    this.follow = false
     this.lastBattle = undefined
     this.memory = focus === 0 ? new SeatMemory(this.rules, player) : this.memories.get(player)!
     const output = (this.seat = seatView(this.match, focus))
@@ -398,25 +485,18 @@ export class Client {
       for (const signal of message.events) {
         if (signal.type === 'command:result' && signal.rejected && !this.auto)
           say(errorNames[signal.rejected] ?? tr('指令被拒绝 · {0}', signal.rejected), true)
-        if ('x' in signal) this.notices.push({ tick: message.nextTick, signal })
+        if ('x' in signal) this.recordEffect(signal, message.nextTick)
         signalSound(
           this,
           signal,
           signal.type === 'unit:damaged' && !!signal.subject && dead.has(signal.subject.id),
         )
-        if (signal.type === 'battle:trace' && signal.actor)
-          this.firing.set(signal.actor, { tick: message.nextTick, signal })
-        if (signal.type === 'weapon:impact' && !signal.air && signal.weapon) {
-          const art = this.sprites.trace(signal.weapon)
-          if (art?.crater || art?.scorch) this.markGround(signal, message.nextTick, art.crater ?? 0.8)
-        } else if (
-          signal.type === 'battle:notice' &&
-          signal.kind === 'ability:impact' &&
-          signal.unit === 'storm'
-        ) {
-          this.markGround(signal, message.nextTick, 1.58)
-        }
-        if (signal.type === 'weapon:impact' || signal.type === 'unit:damaged')
+        if (
+          signal.type === 'weapon:impact' ||
+          signal.type === 'unit:damaged' ||
+          (signal.type === 'battle:notice' &&
+            (signal.kind === 'ability:impact' || signal.kind === 'ability:activated'))
+        )
           this.lastBattle = { x: signal.x, y: signal.y }
         if (signal.type === 'battle:notice') {
           switch (signal.kind) {
@@ -472,7 +552,15 @@ export class Client {
               )
               break
             case 'ability:launched':
-              say(tr('玩家 {0} 发动{1}', signal.owner, powers[signal.unit]), true)
+              say(
+                signal.unit === 'storm'
+                  ? tr('闪电风暴接近中')
+                  : tr('玩家 {0} 发动{1}', signal.owner, powers[signal.unit]),
+                true,
+              )
+              break
+            case 'ability:activated':
+              if (signal.unit === 'storm') say(tr('闪电风暴已经来临'), true)
               break
           }
         }
@@ -485,12 +573,20 @@ export class Client {
     this.remember()
     if (
       !this.match.replay &&
+      !this.spectating &&
       !this.defeated &&
       !this.match.ended &&
-      this.match.observe(this.match.players[0]!).query().info.economy?.eliminated
+      this.match.observe(this.localPlayer).query().info.economy?.eliminated
     ) {
+      // Changing seats clears the previous observer's effects. Retain
+      // only the deaths and impacts just witnessed on the defeat tick.
+      const last = this.notices.filter(
+        ({ tick, signal }) =>
+          tick === this.time && (signal.type === 'unit:destroyed' || signal.type === 'weapon:impact'),
+      )
       this.defeated = true
       this.switchTo(this.perspectives[0]!)
+      for (const { tick, signal } of last) this.recordEffect(signal, tick)
       say(tr('已战败，进入观战'))
       return
     }
@@ -546,8 +642,10 @@ export class Client {
     this.multipleFactories.clear()
     this.factories.clear()
     this.launchers.length = this.broadcasts.length = 0
+    const fresh = this.exhaust.advance(this.time)
     for (const r of rows) {
       this.current.set(r.id, r)
+      if (fresh && r.combat?.missile) this.exhaust.emit(r, this.sprites)
       if (r.combat?.recharge) this.broadcasts.push(r)
       if (!r.own) continue
       const def = this.catalog[r.type]!
@@ -593,20 +691,72 @@ export class Client {
       if (this.time - spot.at <= 1350) break
       this.scars.delete(cell)
     }
-    trimEffects(this.notices, this.time)
+    trimEffects(this.notices, this.time, this.rules.strategy?.controlDelay)
     if (!this.previousLow && this.budget.low) {
       say(tr('电力不足'), true)
       announce(this, 'lowpower', 3, 5000)
     }
     this.previousLow = this.budget.low
   }
-  private markGround({ x, y }: Point, at: number, size: number) {
+  // Live signals and the independent film renderer share this path.
+  // Visibility has already been resolved by the observer.
+  recordEffect(signal: Effect['signal'], tick: number) {
+    this.notices.push({ tick, signal })
+    if (signal.type === 'battle:trace' && signal.actor) this.firing.set(signal.actor, { tick, signal })
+    if (signal.type === 'weapon:impact' && !signal.air && signal.weapon) {
+      const art = this.sprites.trace(signal.weapon)
+      if (art?.crater || art?.scorch) this.markGround(signal, tick, art.crater ?? 0.8, art.impact)
+    } else if (
+      signal.type === 'battle:notice' &&
+      signal.kind === 'ability:impact' &&
+      signal.unit === 'storm'
+    ) {
+      this.markGround(signal, tick, 1.58)
+    } else if (signal.type === 'unit:destroyed' && signal.subject && this.rules.strategy?.debris) {
+      const u = signal.subject,
+        d = this.rules.strategy.products[u.unit]
+      if (
+        !d ||
+        d.group === 'infantry' ||
+        u.airborne ||
+        (signal.weapon && this.rules.strategy.weapons[signal.weapon]?.effect === 'erase')
+      )
+        return
+      if (building(d) && !d.noRubbleArt && this.rules.units[u.unit]?.tags.includes('rubble')) return
+      const images = d.explosions ?? this.sprites.actor(u.unit)?.explosions ?? []
+      for (const blast of wreckBlasts(d.width, d.height, images, u.debrisSeed ?? u.id, building(d))) {
+        const cell = {
+          x: signal.x + Math.round((d.width - 1) / 2 + blast.x / 256),
+          y: signal.y + Math.round((d.height - 1) / 2 + blast.y / 256),
+        }
+        this.markGround(cell, tick, 1, blast.image)
+      }
+    }
+  }
+  private markGround({ x, y }: Point, at: number, size: number, effect?: string) {
     const tile = this.rules.map.tiles[y]?.[x]
     if (!tile || !['g', 's', 'r', 'f'].includes(tile)) return
     const cell = x + y * this.rules.map.width
     const variant = (Math.imul(cell, 67) + at * 23) >>> 0
-    const image = (tile === 'r' ? 'scorch:' : 'crater:') + (1 + (variant % 4))
-    const scale = Math.max(size * (0.91 + (variant % 19) / 100), this.scars.get(cell)?.scale ?? 0)
+    let image = (tile === 'r' ? 'scorch:' : 'crater:') + (1 + (variant % 4))
+    let scale = Math.max(size * (0.91 + (variant % 19) / 100), this.scars.get(cell)?.scale ?? 0)
+    if (this.rules.strategy?.debris && effect) {
+      const flags = this.sprites.animation('fx:' + effect)?.smudge
+      if (!flags) return
+      // 0x425066: when both flags are present, choose one, 50:50.
+      const roll = Math.imul(variant ^ (variant >>> 11), 0x9e3779b1) >>> 0
+      const burnt = flags.scorch && (!flags.crater || (roll & 1) === 0)
+      const large =
+        (flags.force || flags.large) && x + 1 < this.rules.map.width && y + 1 < this.rules.map.height
+      const choices = burnt ? [1, 2, 3, 4, 5, 6, 9, 10] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      if (large) choices.push(...(burnt ? [7, 8, 11, 12] : [11, 12]))
+      const id = flags.force ? 11 + (roll % 2) : choices[(roll >>> 1) % choices.length]!
+      const name = 'ground:' + (burnt ? 'burnt' : 'crater') + String(id).padStart(2, '0')
+      if (this.sprites.exists(name)) {
+        image = name
+        scale = 1
+      }
+    }
     this.scars.delete(cell)
     this.scars.set(cell, { x, y, image, at, scale })
     if (this.scars.size > 256) this.scars.delete(this.scars.keys().next().value!)
@@ -632,7 +782,11 @@ export class Client {
     }
     if (!this.seat.send({ type, payload }))
       say(
-        this.online ? tr('等待其他玩家') : this.observer ? tr('该位置仅供观察') : tr('按 B 切回手动指挥'),
+        this.online
+          ? tr('等待其他玩家')
+          : this.observer
+            ? tr('该位置仅供观察')
+            : tr('仅供观察 · 无法下令'),
         true,
       )
   }
@@ -645,7 +799,6 @@ export class Client {
   selectTool(mode: Tool) {
     if (this.auto || this.match.ended) return
     if (mode === 'rally' && !this.owned.some((r) => this.canRally(r))) return
-    if (mode === 'disguise' && !this.owned.some((r) => this.tag(r.type, 'disguise'))) return
     const enabled = this.tool !== mode
     this.cancel()
     if (enabled) this.tool = mode
@@ -659,6 +812,12 @@ export class Client {
       job = list[index]
     if (alternate) {
       if (!job) return
+      if (count > 1 && !building(d)) {
+        this.send('build:cancel', { lane, type, count })
+        announce(this, 'canceled')
+        this.cancel()
+        return
+      }
       const next = list.findLastIndex((j) => j.type === type)
       if (next > 0) this.send('build:cancel', { lane, index: next })
       else if (job.paused || job.work >= d.time * 1000) this.send('build:cancel', { lane, index })
@@ -671,7 +830,7 @@ export class Client {
       say(tr('前置建筑暂时停用 · 等待恢复'), true)
       return
     }
-    if (job?.paused) {
+    if (job?.paused && (count === 1 || building(d))) {
       this.send('build:resume', { lane, index })
       return
     }
@@ -693,7 +852,7 @@ export class Client {
       say(tr('已达建造上限 · {0}', this.label(type)), true)
       return
     }
-    const room = building(d) ? 1 - list.length : 30 - list.length
+    const room = queueLimit(lane) - list.length
     const limit =
       d.limit > 0
         ? d.limit -
@@ -701,10 +860,11 @@ export class Client {
           list.filter((j) => j.type === type).length
         : count
     const pads = lane === 'aircraft' ? this.budget.pads - this.budget.aircraft - list.length : count
-    for (let i = 0; i < Math.min(count, room, limit, pads); i++) this.send('build:queue', { type })
+    const amount = Math.min(count, room, limit, pads)
+    if (amount > 0) this.send('build:queue', amount > 1 ? { type, count: amount } : { type })
   }
   canRally(r: Row) {
-    return !this.tag(r.type, 'yard') && (!!unitLane(this.catalog[r.type]!) || this.tag(r.type, 'depot'))
+    return acceptsRally(this.catalog[r.type]!, this.rules.units[r.type]!.tags)
   }
   canPack(r: Row) {
     return (

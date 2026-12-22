@@ -1,14 +1,63 @@
+import { specialLightTicks } from '@ra2remake/engine/modules/tactics/api.js'
 import type { Land } from './land.js'
 import type { Point, Signal } from '@ra2remake/engine/modules/tactics/api.js'
 import { gunfire } from './gunfire.js'
 import { casualty } from './casualties.js'
 import { contact, fx, glow, isWater } from './particles.js'
 import type { EffectView } from './particles.js'
-import { interpolate, subcell } from './motion.js'
+import { interpolate, subcell, heightPixels } from './motion.js'
 
 type Context = CanvasRenderingContext2D
 type Notice = Extract<Signal, { type: 'battle:notice' }>
 type Camera = Pick<Land, 'iso' | 'inView'>
+
+// Global lighting ignores visibility and lies above the shroud, below the HUD.
+export function paintSky(
+  c: Context,
+  g: Pick<EffectView, 'notices'> & Partial<Pick<EffectView, 'rules'>>,
+  now: number,
+  storm: boolean,
+  dominatorUntil?: number,
+) {
+  const span = specialLightTicks(g.rules?.strategy?.controlDelay)
+  const strength = (age: number, duration: number) =>
+    0.42 * Math.max(0, Math.min(1, (age + 1) / 8, (duration - age) / 48))
+  let white = 0,
+    yellow = 0,
+    red = dominatorUntil ? strength(now + span - dominatorUntil - 1, span) : 0
+  for (const { signal, tick } of g.notices) {
+    if (signal.type !== 'battle:notice' || tick > now) continue
+    const age = now - tick
+    if (signal.kind === 'ability:impact' && signal.unit === 'strike') {
+      white = Math.max(white, 0.82 * Math.max(0, 1 - age / 20) ** 2)
+      yellow = Math.max(yellow, 0.28 * Math.min(1, age / 6) * (1 - age / span))
+    }
+    if (signal.kind === 'ability:launched' && signal.unit === 'control')
+      red = Math.max(red, strength(age, specialLightTicks(signal.amount)))
+  }
+  if (!storm && !red && !white && !yellow) return
+  c.save()
+  c.resetTransform()
+  const wash = (color: string, strength: number) => {
+    c.globalAlpha = strength
+    c.fillStyle = color
+    c.fillRect(0, 0, c.canvas.width, c.canvas.height)
+  }
+  if (storm) wash('#071123', 0.39)
+  if (red) wash('#df081a', red)
+  if (yellow) wash('#ffe77c', yellow)
+  if (white) wash('#fff9df', white)
+  c.restore()
+}
+
+function projectedBlast(land: Camera, x: number, y: number) {
+  const ix = Math.round(x / 256),
+    iy = Math.round(y / 256)
+  const p = land.iso({ x: ix, y: iy }),
+    u = x / 256 - ix,
+    v = y / 256 - iy
+  return { x: p.x + 30 * (u - v), y: p.y + 15 * (u + v) }
+}
 
 function offsetPosition(land: Camera, p: Point, offset?: { to: Point; travel: number }) {
   if (!offset) return p
@@ -21,6 +70,15 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
   const b = g.sprites
   const show = (name: string, age = n, x = 0, y = -5) =>
     fx(c, g, { x: p.x + x, y: p.y + y }, name, age, f.owner)
+  if (f.kind === 'water:bubble' && f.bubble) {
+    show(
+      'bbblelrg',
+      n,
+      ((f.bubble.x - f.x * 256 - f.bubble.y + f.y * 256) * 30) / 256,
+      ((f.bubble.x - f.x * 256 + f.bubble.y - f.y * 256) * 15) / 256,
+    )
+    return
+  }
   if (f.kind === 'water:trail' && f.trail && n <= f.amount) {
     const dx = f.trail.x - f.x,
       dy = f.trail.y - f.y,
@@ -49,6 +107,11 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
     }
     return
   }
+  if (f.kind === 'ability:activated' && f.unit === 'teleport') {
+    show('teleport')
+    if (n < 15) glow(c, p, 78, '#69ebff', 0.65 * (1 - n / 15))
+    return
+  }
   if (f.kind === 'ability:origin') {
     show('chronoOut')
     return
@@ -67,9 +130,7 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
   }
   if (f.kind === 'ability:mutation') {
     const pos = subcell(p, f.amount)
-    const frames = b.size('fx:mutate')
-    const age = n - ((f.x + f.y + f.amount) % 4) * 0.45
-    if (age >= 0 && age < 26 && frames) b.draw(c, 'fx:mutate', pos.x, pos.y, f.owner, (age * frames) / 26)
+    fx(c, g, pos, 'mutate', n, f.owner)
     return
   }
   if (f.kind === 'unit:packing') {
@@ -82,6 +143,7 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
     return
   }
   if (f.kind === 'building:sold') {
+    if (g.rules.strategy?.products[f.unit]?.sellDelay) return
     const key = 'actor:' + f.unit + ':make'
     if (n < b.duration(key)) {
       const frame = b.size(key) - 1 - b.sample(key, n)
@@ -123,8 +185,10 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
   if (f.kind === 'ability:cloud') {
     const cloud = choose('stormCloud')
     // The midpoint of each cloud coincides with the actual strike.
-    const ratio = n / Math.max(1, 2 * f.amount)
-    if (ratio < 1) b.draw(c, 'fx:' + cloud, p.x, p.y - 173, 0, ratio * b.size('fx:' + cloud))
+    // Top of the bolt lies half a WCLBOLT sheet above the tile.
+    const frames = b.size('fx:' + cloud)
+    const stage = Math.floor((n * (Math.floor(frames / 2) + 1)) / Math.max(1, f.amount))
+    if (stage < frames) b.draw(c, 'fx:' + cloud, p.x, p.y - 185, 0, stage)
   } else if (f.kind === 'ability:impact') {
     switch (f.unit) {
       case 'strike':
@@ -153,17 +217,14 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
         }
         break
       case 'control':
-        show('controlCloud', n + 22, 0, -65)
-        show('control')
+        show('control', n, 0, 0)
         break
       case 'shield':
-        show('shield', n * 0.65)
+        show('shield', n, 0, 0)
         if (n < 14) show('ironfx', n)
         break
       case 'force':
-      case 'teleport':
         show(f.unit)
-        if (n < 15 && f.unit !== 'force') glow(c, p, 78, '#69ebff', 0.65 * (1 - n / 15))
         break
       case 'mutate':
         if (n < 12) glow(c, p, 110, '#a4ff74', 0.65 * (1 - n / 12))
@@ -178,7 +239,9 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
         if (f.amount <= 45 && n >= 23 && n < 45) show('stormCloud', n - 23, 0, -173)
         break
       case 'control':
-        if (n >= 23 && n < 45) show('controlCloud', n - 23, 0, -65)
+        // The first animation continues high above the impact. The second
+        // starts on the ground at DominatorFireAtPercentage.
+        show('controlCloud', n, 0, -heightPixels(750))
         break
       case 'strike':
         if (n >= f.amount - 48 && n < f.amount) {
@@ -188,7 +251,7 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
         }
         break
       case 'airdrop':
-        if (n < f.amount) show('target', n % 10)
+        if (n < (f.amount || 80)) show('target', n % 10)
         if (n < f.amount * 2) {
           const h = f.heading ?? 1,
             angle = ((h - 2) * Math.PI) / 4,
@@ -206,13 +269,90 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
   }
 }
 
+// The seeker turns as its target crosses the original line of fire.
+// Draw only the current visible segment. Extrapolating the nominal
+// flight duration would leave a second rocket after an interception.
+function paintSeekers(c: Context, g: EffectView, land: Camera, now: number) {
+  const rounds = g.view?.info.seekers
+  if (!rounds) return
+  const fraction = Math.max(0, Math.min(1, now - g.time))
+  for (const round of rounds) {
+    const { x, y, z, vx, vy, vz, owner, age } = round
+    const at = (past: number) => {
+      const t = 1 - fraction + past
+      const p = projectedBlast(land, x - vx * t, y - vy * t)
+      return { x: p.x, y: p.y - heightPixels(Math.max(0, z - vz * t)) }
+    }
+    const here = at(0)
+    if (!land.inView(here, 180)) continue
+    const style = g.sprites.trace(round.weapon)
+    const rear = at(1)
+    const dx = here.x - rear.x,
+      dy = here.y - rear.y
+    if (style?.smoke && !style.torpedo) {
+      const life = Math.min(age - 1, 7)
+      for (let i = life; i > 0; i--) {
+        const p = at(i)
+        p.y -= i * 0.8
+        fx(c, g, p, style.smoke, (i + fraction) * 1.5)
+      }
+    }
+    if (style?.trail) {
+      c.save()
+      c.lineWidth = 1.6
+      c.strokeStyle = style.trail
+      for (let i = 0; i < Math.min(4, age - 1); i++) {
+        const p = at(i),
+          q = at(i + 1)
+        c.globalAlpha = 0.8 - i * 0.19
+        c.beginPath()
+        c.moveTo(p.x, p.y)
+        c.lineTo(q.x, q.y)
+        c.stroke()
+      }
+      c.restore()
+    }
+    const name = style?.projectile
+    if (name) {
+      const count = g.sprites.size(name)
+      const rad = Math.atan2(-dx, -dy)
+      if (
+        count &&
+        g.sprites.draw(
+          c,
+          name,
+          here.x,
+          here.y,
+          owner,
+          (Math.round((rad * count) / (2 * Math.PI)) + count) % count,
+        )
+      )
+        continue
+      if (!count) {
+        c.save()
+        c.translate(here.x, here.y)
+        c.rotate(Math.atan2(dy, dx))
+        const drawn = g.sprites.draw(c, name + ':dir4', 0, 0, owner)
+        c.restore()
+        if (drawn) continue
+      }
+    }
+    glow(c, here, 4, '#ffe0a1', 0.8)
+  }
+}
+
 export function paintEffects(c: Context, g: EffectView, land: Camera, now = g.time) {
+  paintSeekers(c, g, land, now)
   const b = g.sprites
   for (const { tick, signal: f } of g.notices) {
     const n = now - tick
     if (n < 0 || f.x < 0 || f.y < 0) continue
     if (
       n >= 80 &&
+      !(
+        f.type === 'unit:destroyed' &&
+        n < (f.subject?.sinkTicks ?? (f.subject?.debrisSeed !== undefined ? 150 : 0))
+      ) &&
       !(f.type === 'battle:notice' && (f.kind === 'ability:cloud' || f.kind === 'ability:launched')) &&
       f.type !== 'battle:trace'
     )
@@ -220,15 +360,41 @@ export function paintEffects(c: Context, g: EffectView, land: Camera, now = g.ti
     const p = land.iso(f)
     if (f.type === 'battle:trace') {
       const length = Math.max(1, f.due + 1 - tick)
-      if (n > Math.max(23, length * 2) && !f.planes && !b.trace(f.weapon)?.targetFlash) continue
+      if (
+        n >
+          Math.max(
+            23,
+            length * 2,
+            f.supportBeam ? (g.rules.strategy?.prismDuration ?? 0) : (b.trace(f.weapon)?.duration ?? 0),
+          ) &&
+        !f.planes &&
+        !b.trace(f.weapon)?.targetFlash
+      )
+        continue
       const target = f.target && b.trace(f.weapon)?.homing && g.row?.(f.target)
       const aim = target
         ? interpolate(land, target, undefined, false, 1)
         : land.iso({ x: f.aimX, y: f.aimY })
       if (!land.inView(p, 320) && !land.inView(aim, 320)) continue
       const start = offsetPosition(land, p, f.origin?.offset)
-      const end = target ? aim : offsetPosition(land, aim, f.destination?.offset)
-      gunfire(c, g, contact(g, start, f.origin), contact(g, end, f.destination), f, n, length, tick)
+      const end =
+        f.dropX !== undefined && f.dropY !== undefined
+          ? projectedBlast(land, f.dropX, f.dropY)
+          : target
+            ? aim
+            : offsetPosition(land, aim, f.destination?.offset)
+      gunfire(
+        c,
+        g,
+        contact(g, start, f.origin),
+        f.dropHeight === undefined
+          ? contact(g, end, f.destination, !!target, target ? target.combat?.altitude : undefined)
+          : end,
+        f,
+        n,
+        length,
+        tick,
+      )
       continue
     }
     if (!land.inView(p, 320) && !(f.type === 'battle:notice' && f.unit === 'airdrop')) continue
@@ -236,14 +402,24 @@ export function paintEffects(c: Context, g: EffectView, land: Camera, now = g.ti
       casualty(c, g, f, p, n, f.subject?.crash ? land.iso(f.subject.crash) : undefined)
     else if (f.type === 'weapon:impact') {
       const style = f.weapon ? b.trace(f.weapon) : undefined
-      if (style?.magnetic) continue
-      const water = !f.air && isWater(g, f)
+      if (style?.magnetic || style?.noImpact) continue
+      const water = !f.air && (f.blastZ ?? 0) <= 0 && isWater(g, f)
       const id =
         water && style?.splash ? style.splash : (style?.impact ?? (water ? 'h2o_exp3' : 'twlt026'))
-      const hit = contact(g, offsetPosition(land, p, f.subject?.offset), f.subject)
-      hit.y -= f.air && !f.subject ? 60 : 5
+      const hit =
+        f.blastX !== undefined && f.blastY !== undefined
+          ? projectedBlast(land, f.blastX, f.blastY)
+          : contact(g, offsetPosition(land, p, f.subject?.offset), f.subject)
+      if (f.blastZ !== undefined) hit.y -= heightPixels(f.blastZ)
+      else
+        hit.y -=
+          f.air && !f.subject
+            ? 60
+            : style?.beam === 'light' || f.weapon?.startsWith('gun:debris-')
+              ? 0
+              : 5
       fx(c, g, hit, id, n)
-      if (n < 4 && style?.bright) glow(c, hit, 32, '#ff9742', 1 - n / 4)
+      if (n < 4 && style?.bright && style.beam !== 'light') glow(c, hit, 32, '#ff9742', 1 - n / 4)
     } else if (f.type === 'control:acquired') fx(c, g, { x: p.x, y: p.y - 42 }, 'acquired', n)
     else if (f.type === 'battle:notice') notice(c, g, f, p, n, tick)
   }

@@ -61,10 +61,9 @@ export function toolName(tool: Tool) {
     repair: '维修',
     advance: '攻击移动',
     rally: '集结',
-    disguise: '伪装',
+    beacon: '信标',
     special: '武器',
     move: '移动',
-    enter: '进入',
     harvest: '采矿',
   }
   return tr(labels[tool])

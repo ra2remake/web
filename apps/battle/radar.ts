@@ -3,7 +3,10 @@ import type { Client } from './client.js'
 import type { Point, Row } from '@ra2remake/engine/modules/tactics/api.js'
 import type { Viewport } from '@ra2remake/view/apps/render/isometric.js'
 
-type RadarView = Pick<Client, 'rules' | 'catalog' | 'budget' | 'sight' | 'shroud' | 'colors' | 'view'>
+type RadarView = Pick<
+  Client,
+  'rules' | 'catalog' | 'budget' | 'sight' | 'shroud' | 'colors' | 'view' | 'signals'
+>
 
 // Cached data never includes unfiltered contacts or another seat's memory.
 export class Radar {
@@ -115,6 +118,20 @@ export class Radar {
       c.fillRect(p.x - 13, p.y - 8, 26, 16)
     }
   }
+  // Match the painted footprint, including buildings larger than one cell.
+  // Use the last drawn marker when several contacts overlap.
+  contact(at: Point) {
+    const rows = this.game.view.rows
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!,
+        p = this.iso(r),
+        d = this.game.catalog[r.type]!
+      const x = at.x - p.x + 15,
+        y = at.y - p.y + 8
+      if (x >= 0 && x < Math.max(25, d.width * 25) && y >= 0 && y < Math.max(14, d.height * 14)) return r
+    }
+    return undefined
+  }
   private paintContacts() {
     const {
       game,
@@ -146,8 +163,10 @@ export class Radar {
       target,
       transform: { scale, dx, dy },
     } = this
-    if (target.hidden === game.budget.radar) target.hidden = !game.budget.radar
-    if (!game.budget.radar) {
+    const online = game.budget.radar && game.budget.storm !== 'active'
+    if (target.hidden === online) target.hidden = !online
+    if (!online) {
+      if (this.camera) target.getContext('2d')!.reset()
       this.camera = ''
       return
     }
@@ -173,13 +192,20 @@ export class Radar {
     }
     this.rows = game.view.rows
     const { zoom, center, width, height } = view
-    const key = [zoom, center.x, center.y, width, height].join(':')
+    const key = [zoom, center.x, center.y, width, height, ...game.signals.points.map((b) => b.id)].join(
+      ':',
+    )
     if (this.camera === key) return
     this.camera = key
     const c = target.getContext('2d')!
     c.setTransform(1, 0, 0, 1, 0, 0)
     c.drawImage(this.contacts, 0, 0)
     c.setTransform(scale, 0, 0, scale * 2, dx, dy)
+    for (const b of game.signals.points) {
+      const pos = this.iso(b)
+      c.fillStyle = game.colors[b.owner] ?? '#ffd571'
+      c.fillRect(pos.x - 5 / scale, pos.y - 2.5 / scale, 10 / scale, 5 / scale)
+    }
     c.lineWidth = 2 / scale
     c.strokeStyle = '#fff'
     c.strokeRect(

@@ -212,7 +212,7 @@ function verifyMap(ctx, doc, kit) {
   const packs = layers(ctx, undefined, Object.keys(doc.pack.requires ?? {})).flatMap(splitLayers)
   const { tables } = compose(controllerLayers([...packs, ...splitLayers(doc.pack)]), true)
   const result = buildWorld({ field: logic, layers: packs, warnings: [] }, entry, {
-    countries: testSeats(tables, entry.players),
+    countries: testSeats(tables, entry.lobby?.maxPlayers ?? entry.players),
   })
   const match = scenario(result.packs, result.id, true).start(1)
   try {

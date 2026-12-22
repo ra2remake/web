@@ -172,6 +172,8 @@ function readyHost() {
                 ({
                   warnings,
                   controllers,
+                  lobby,
+                  checksum,
                   name,
                   title,
                   hash,
@@ -198,6 +200,8 @@ function readyHost() {
                     undefined,
                   names: status === 'standard' ? mapNames(title) : undefined,
                   controllers,
+                  lobby,
+                  ...(userMap ? { checksum } : {}),
                   name,
                   title,
                   hash,
@@ -249,6 +253,10 @@ function readyHost() {
       if (!bank) {
         if (sounds.size >= 3) sounds.delete(sounds.keys().next().value!)
         bank = new AudioLibrary(source, expansionEnabled)
+        // The base game has Tanya's laugh only. Allow this one creation
+        // sample from an installed expansion, without switching rules.
+        if (!expansionEnabled && !local.missing.includes(yrRoster.id) && bank.index.groups.tanyacreated)
+          bank.index.groups.tanyacreated.clips = ['sample:itapcra']
         sounds.set(soundKey, bank)
       }
       return bank
@@ -274,7 +282,19 @@ function readyHost() {
       return {
         mime: 'audio/wav',
         data: cached('audio:' + soundKey + ':' + key, () => {
-          const clip = audio(media).get(key)
+          const bank = audio(media)
+          let clip = bank.get(
+            key === 'menuclick' || key === 'menuscold' ? (bank.index.groups[key]?.clips[0] ?? key) : key,
+          )
+          if (
+            !clip &&
+            key === 'sample:itapcra' &&
+            !expansionEnabled &&
+            !local.missing.includes(yrRoster.id)
+          ) {
+            const prime = new MediaStack(library, [layers.get(roster.id)!, layers.get(yrRoster.id)!])
+            clip = new AudioLibrary(prime, true).get(key)
+          }
           check(clip, 'UNKNOWN_CLIP')
           return clip
         }),
@@ -309,7 +329,10 @@ function readyHost() {
       }
     const expansion = expansionEnabled
     if (pathname === '/battle/art' || pathname === '/battle/ground') {
-      const key = pathname + hash + expansion + ':' + edition
+      // The gallery may inspect a tech airport even on a map with no
+      // airport. Keep the larger gallery bank out of normal matches.
+      const gallery = pathname === '/battle/art' && q.get('gallery') === '1'
+      const key = pathname + hash + expansion + ':' + edition + (gallery ? ':gallery' : '')
       return {
         mime: binary,
         data: cached(key, () => {
@@ -336,6 +359,7 @@ function readyHost() {
                   [...scene.structures, ...scene.civilians]
                     .map((s) => s.type)
                     .concat(
+                      gallery ? Object.keys(tables.products!) : [],
                       Object.values(resolveEvents(tables, scene.triggers)).flatMap((row) =>
                         (row as { actions: { type: string; unit: string }[] }).actions
                           .filter((a) => a.type === 'field:patrol' || a.type === 'spawn')
@@ -345,6 +369,19 @@ function readyHost() {
                   mapDefenses(scene, (expansion ? arsenal.addon : arsenal.base).tables).aliases,
                 )
               : landscapeBank(media, scene)
+          if (gallery) {
+            // Reserved labels and terrain-only entries can have rules but
+            // no actual actor frames. Keep diagnostics in index.warnings.
+            for (const id of Object.keys(bank.index.actors ?? {})) {
+              const key = 'actor:' + id
+              if (
+                !['', ':wall0', ':dir0', ':ready:0'].some(
+                  (k) => bank.index.frames[key + k] || bank.index.sequences[key + k]?.length,
+                )
+              )
+                delete bank.index.actors![id]
+            }
+          }
           if (pathname === '/battle/art') bank.index.sounds = audio(media).index
           return bank.serialize()
         }),

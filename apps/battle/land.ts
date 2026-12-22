@@ -238,10 +238,19 @@ export class Land {
       dy: (this.radar.height - r.height * scale * 2) / 2 - r.top * scale * 2,
     }
   }
-  radarFocus(p: Point) {
+  private radarWorld(p: Point) {
     const { scale, dx, dy } = this.radarTransform()
-    this.center.x = ((p.x * this.radar.width) / this.radar.clientWidth - dx) / scale
-    this.center.y = ((p.y * this.radar.height) / this.radar.clientHeight - dy) / (2 * scale)
+    return {
+      x: ((p.x * this.radar.width) / this.radar.clientWidth - dx) / scale,
+      y: ((p.y * this.radar.height) / this.radar.clientHeight - dy) / (2 * scale),
+    }
+  }
+  radarTarget(p: Point) {
+    const world = this.radarWorld(p)
+    return { p: this.screen(world), hit: this.scanner.contact(world) }
+  }
+  radarFocus(p: Point) {
+    this.center = this.radarWorld(p)
     this.bound()
   }
   drawRadar() {

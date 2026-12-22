@@ -23,8 +23,10 @@ export class MapPreview {
         y = ((event.clientY - rect.top) * this.canvas.height) / rect.height
       const hit = this.circles.find((p) => Math.hypot(p.x - x, p.y - y) < 25)
       const slots = this.slots(),
-        one = slots[0]
-      if (!hit || !one) return
+        one = slots.find(
+          (s) => s.parentElement?.querySelector<HTMLSelectElement>('.controller')?.value === 'human',
+        )
+      if (!hit || !one || one.disabled || document.querySelector('#roomMap #preview')) return
       one.value = String(hit.index)
       one.dispatchEvent(new Event('change', { bubbles: true }))
     }

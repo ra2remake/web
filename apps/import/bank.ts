@@ -4,7 +4,7 @@ import { palette } from './sprites.js'
 import type { Media } from './library.js'
 import { shp } from './sprites.js'
 import { check } from '@ra2remake/engine/packages/contracts/data.js'
-import { rasterize, pitched, voxels, normalTables, lightTable, rasterBuffers } from './voxels.js'
+import { rasterize, banked, pitched, voxels, normalTables, lightTable, rasterBuffers } from './voxels.js'
 // Indexed SHP layers (especially shadows) contain large transparent runs.
 // Keep random access to each sprite without expanding the whole sheet in the browser.
 export function sparsePixels(raw: Uint8Array) {
@@ -83,14 +83,14 @@ export class Bank {
     const item = this.index.frames[source]
     if (item) this.index.frames[key] = item
   }
-  find(name: string, theater = true, overlay = false) {
+  find(name: string, theater = true, overlay = false, theaterOnly = false) {
     if (!name || !/^[a-z0-9_.-]+$/.test(name)) return
     const prefix = name.charAt(0),
       rest = name.slice(2)
     const list = overlay ? [name + '.' + this.extension] : []
     if (theater && name.length > 2)
       for (const letter of [this.theaterLetter, 'g']) list.push(prefix + letter + rest + '.shp')
-    list.push(name + '.shp')
+    if (!theaterOnly) list.push(name + '.shp')
     return list.find((file) => this.source.files.has(file))
   }
   get(file?: string) {
@@ -134,7 +134,9 @@ export class Bank {
       if (this.index.frames[name]) list.push(name)
       else if (preserveTiming) list.push('')
     }
-    if (!list.some(Boolean)) return
+    // An intentionally blank damaged strip (NACNST_AD) must still
+    // override its intact counterpart, including the timing metadata.
+    if (!list.some(Boolean) && !(preserveTiming && list.length && key.endsWith(':damaged'))) return
     // Some animations deliberately contain empty frames, e.g. the tail of
     // an explosion. Share one transparent pixel and preserve their timing.
     for (let i = 0; i < list.length; i++) {
@@ -148,7 +150,16 @@ export class Bank {
   }
   // One set of 32 directions per animated section group. Aliases for the
   // eight order directions also serve static previews and low-detail views.
-  vehicle(key: string, names: string[], x = 0, y = 0, shadow = false, tiltSteps = 0) {
+  vehicle(
+    key: string,
+    names: string[],
+    x = 0,
+    y = 0,
+    shadow = false,
+    tiltSteps = 0,
+    rollAngle = 0,
+    shadowIndex?: number,
+  ) {
     const files = names.flatMap((name) => {
       const vxl = this.source.bytes(name + '.vxl')
       if (!vxl) return []
@@ -165,6 +176,26 @@ export class Bank {
     const count = Math.max(...files.map((f) => f.count))
     for (let frame = 0; frame < count; frame++) {
       const model = files.flatMap((f) => voxels(f.vxl, f.hva, frame % f.count, this.normals))
+      // ShadowIndex selects an HVA section, not an animation frame.
+      // A propeller or rotor is normally separate from the fuselage.
+      const part =
+        shadow && !frame && shadowIndex !== undefined
+          ? files.flatMap((f) => voxels(f.vxl, f.hva, 0, this.normals, shadowIndex))
+          : undefined
+      const silhouette = part?.length ? part : model
+      if (!frame && rollAngle) {
+        for (const sign of [-1, 1]) {
+          const posed = banked(model, (sign * rollAngle * Math.PI) / 180)
+          const shade =
+            silhouette === model ? posed : banked(silhouette, (sign * rollAngle * Math.PI) / 180)
+          for (let n = 0; n < 32; n++) {
+            const label = key + ':bank' + sign + ':dir' + n
+            this.add(label, rasterize(posed, n / 4, false, this.vpl, this.raster))
+            if (shadow)
+              this.add(label + ':shadow', rasterize(shade, n / 4, true, undefined, this.raster), 'shadow')
+          }
+        }
+      }
       if (!frame && tiltSteps) {
         for (let pitch = -tiltSteps; pitch <= tiltSteps; pitch++) {
           const posed = pitched(model, (pitch * Math.PI) / (2 * tiltSteps))
@@ -185,7 +216,11 @@ export class Bank {
         if (frame === 0) {
           if (n % 4 === 0) this.alias(key + ':' + n / 4, id)
           if (shadow)
-            this.add(label + ':shadow', rasterize(model, n / 4, true, undefined, this.raster), 'shadow')
+            this.add(
+              label + ':shadow',
+              rasterize(silhouette, n / 4, true, undefined, this.raster),
+              'shadow',
+            )
         }
       }
     }

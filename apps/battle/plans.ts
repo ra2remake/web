@@ -24,6 +24,7 @@ function describe(r: Row) {
     used: r.own?.status?.used,
     firstPassenger: r.own?.status?.firstPassenger,
     elite: r.combat?.rank === 2,
+    ammo: r.own?.status?.ammo,
     links: r.own?.controllers,
     controlled: r.own?.status?.controlled,
     bomb: r.combat?.bomb,

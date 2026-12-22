@@ -1,3 +1,4 @@
+import { validateLobby, type LobbyRules, teamLimit } from '@ra2remake/engine/apps/lobby.js'
 import { language, tr } from '@ra2remake/view/mods/language.js'
 import { mapTitle } from './captions.js'
 import {
@@ -33,6 +34,73 @@ import type { Studio } from './editor-ui.js'
 import { records } from './editor-records.js'
 import { mapPreview, officialLibrary } from './editor-preview.js'
 
+function seatEditor(field: MapData['field'], bar: HTMLElement) {
+  const rules = field.lobby ?? {},
+    count = field.starts.length
+  const details = el('details')
+  const min = input(rules.minPlayers ?? '', 'number', 1, count)
+  const max = input(rules.maxPlayers ?? '', 'number', 1, count)
+  const external = input('', 'checkbox')
+  external.checked = !!rules.disableBots
+  details.append(
+    el('summary', '', tr('开局人数与席位限制')),
+    box(
+      'grid',
+      label(tr('最少人数'), min),
+      label(tr('最多人数'), max),
+      label(tr('禁用外部 BOT'), external),
+    ),
+    hint(
+      tr('留空允许玩家选择。人数上下限相同即固定人数。禁用外部 BOT 后仍可在 BOT 面板添加本图专属策略。'),
+    ),
+  )
+  const table = el('table', 'seatRules')
+  const header = el('tr')
+  for (const text of [tr('席位'), tr('国家 ID'), tr('颜色'), tr('队伍'), tr('位置')])
+    header.append(el('th', '', text))
+  table.append(header)
+  const choice = (limit: number, value?: number, start = 1) =>
+    select(
+      [['', '—'], ...Array.from({ length: limit - start + 1 }, (_, n) => String(n + start))],
+      String(value ?? ''),
+    )
+  const rows = Array.from({ length: count }, (_, i) => {
+    const rule = rules.seats?.[i]
+    const country = input(rule?.country ?? '')
+    country.placeholder = 'americans'
+    const color = choice(16, rule?.color),
+      team = choice(teamLimit, rule?.team, 0),
+      position = choice(count, rule?.position)
+    const row = el('tr')
+    row.append(el('th', '', String(i + 1)))
+    for (const control of [country, color, team, position]) {
+      const cell = el('td')
+      cell.append(control)
+      row.append(cell)
+    }
+    table.append(row)
+    return { country, color, position, team }
+  })
+  details.append(table, hint(tr('颜色和出生位置从 1 开始编号。队伍 0 表示不组队。')))
+  bar.append(details)
+  return (target: MapData['field']) => {
+    const policy: LobbyRules = {}
+    if (min.value) policy.minPlayers = Number(min.value)
+    if (max.value) policy.maxPlayers = Number(max.value)
+    if (external.checked) policy.disableBots = true
+    const seats = rows.map(({ country, color, position, team }) => ({
+      ...(country.value.trim() ? { country: country.value.trim().toLowerCase() } : {}),
+      ...(color.value ? { color: Number(color.value) } : {}),
+      ...(team.value ? { team: Number(team.value) } : {}),
+      ...(position.value ? { position: Number(position.value) } : {}),
+    }))
+    while (seats.length && !Object.keys(seats.at(-1)!).length) seats.pop()
+    if (seats.length) policy.seats = seats
+    validateLobby(policy, target.starts.length)
+    if (Object.keys(policy).length) target.lobby = policy
+    else delete target.lobby
+  }
+}
 function properties(s: Studio, desk: HTMLElement) {
   const doc = s.history.doc,
     m = doc.map,
@@ -106,6 +174,7 @@ function properties(s: Studio, desk: HTMLElement) {
     const more = el('details')
     more.append(el('summary', '', tr('地图局部规则、外交与归属')), local)
     bar.append(more)
+    const saveSeats = seatEditor(m.field, bar)
     const horizontal = input(2, 'number', 1, 100),
       vertical = input(2, 'number', 1, 100)
     const preview = el('strong')
@@ -170,6 +239,7 @@ function properties(s: Studio, desk: HTMLElement) {
           s.map!.climate(d, s.palette, theater.value, clock.value || period.value)
         a.name = d.name = name.value.trim()
         a.title = title.value.trim()
+        saveSeats(a.field)
         a.modes = modes.value.split(',').map((v) => identifier(v.trim()))
         a.field.grow = grow.value === 'yes'
         if (factor || lost.length)

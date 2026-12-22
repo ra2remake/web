@@ -82,7 +82,7 @@ export async function openReview(g: Client, media: Media, initial: string, volum
   const update = () => {
     pose.status = status.value
     pose.heading = face.valueAsNumber / 4
-    const heading = pose.action === 'attack' ? 1 : pose.heading
+    const heading = pose.action === 'attack' || pose.action === 'fireprone' ? 1 : pose.heading
     element('rv-heading').textContent = String(heading * 4 + 1).padStart(2, '0') + ' / 32'
     // World north points up and right on an isometric screen.
     element('rv-arrow').setAttribute('transform', 'rotate(' + (heading * 45 + 45) + ' 31 22)')
@@ -103,16 +103,15 @@ export async function openReview(g: Client, media: Media, initial: string, volum
     span = stage.span(pose)
     time.max = String(span - 0.05)
     tick = 0
-    face.disabled = key === 'attack'
+    face.disabled = key === 'attack' || key === 'fireprone'
     const extra = !linked.has(pose.weapon)
-    element('rv-hint').textContent =
-      key === 'attack'
-        ? tr('固定靶试射 · {0}', extra ? tr('外部武器') : tr('不结算伤害'))
-        : key === 'death'
-          ? tr('死亡效果 · {0}', arm.selectedOptions[0]?.textContent)
-          : g.sprites.warnings.length || media.warnings.length
-            ? tr('部分资源缺失，请在主菜单检查资源')
-            : ''
+    element('rv-hint').textContent = face.disabled
+      ? tr('固定靶试射 · {0}', extra ? tr('外部武器') : tr('不结算伤害'))
+      : key === 'death'
+        ? tr('死亡效果 · {0}', arm.selectedOptions[0]?.textContent)
+        : g.sprites.warnings.length || media.warnings.length
+          ? tr('部分资源缺失，请在主菜单检查资源')
+          : ''
     update()
   }
   const weapon = (next: string) => {

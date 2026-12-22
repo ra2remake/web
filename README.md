@@ -1,5 +1,31 @@
 # 网页体验端和本地 HTTP 服务
 
+## 作为 Node.js 库使用
+
+在已构建、安装好游戏模块和资源的工作区内，宿主应用可以直接导入包入口。导入和创建处理器都不会监听端口。
+
+```js
+import { createServer } from 'node:http'
+import { createWebHandler } from '@ra2remake/web'
+
+const handle = createWebHandler({ rootPage: false })
+const server = createServer((req, res) => {
+  handle(req, res, () => {
+    res.writeHead(404)
+    res.end()
+  })
+})
+server.listen(8080, '127.0.0.1')
+```
+
+访问 `/battle`。游戏使用同源绝对路径，处理器需挂在根路径，覆盖 `/battle/*`、`/modules/*`、`/dist/*`、`/vendor/*` 和样式表等。默认也提供 `/`，可用 `rootPage: false` 留给宿主。未匹配请求会调用可选的第三个参数 `next`。也可以直接使用 `createServer(createWebHandler())`。
+
+默认禁用编辑器及资源导入。仅在可信本机环境中启用 `allowEditing: true`，由宿主限制请求来源。联机对战仍需单独启动对战服务器。
+
+游戏设置和上一次单机开局选择保存在当前浏览器的站点存储中。显式指定地图、版本或启动参数的链接优先。随机选择只记住选项，手工输入的种子才会固定。不同浏览器配置文件隔离偏好和本地存档，同一配置文件的同源标签页共用站点存储，各自独立运行对局。
+
+## 目录与运行
+
 在工作区根执行 `npm run build`、`npm start`，打开控制台打印的 `/battle` 地址。默认绑定 `127.0.0.1:4173`，端口占用时尝试备用端口。可设置 `PORT`。网页的 IndexedDB 与浏览器来源绑定，更换端口前请导出重要记录。
 
 - `scripts/serve.mjs` 提供 HTML、CSS、编译后的 ESM 和受限游戏 API。浏览器导入映射位于 `apps/battle/index.html`。服务只为本机启动页面，不承担网络对战和权威模拟。

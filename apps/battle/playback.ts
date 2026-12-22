@@ -15,7 +15,6 @@ export function bindPlayback(
   const tape = game.match.replay
   const rail = element('transport')
   rail.hidden = !tape
-  button('bot').hidden = !!tape || !!game.online
   button('files').textContent = tape ? tr('档案') : tr('存档')
   if (!tape) {
     // Drop handlers retaining the previous session after leaving a large replay.

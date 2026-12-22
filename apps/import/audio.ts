@@ -231,6 +231,56 @@ export class AudioLibrary {
       this.index.groups[id] = group
       if (id.startsWith('_amb_')) this.aliases.set(id, clips[0]!)
     }
+    // The multiplayer voice pack is optional. Prefer the sender's country
+    // and fall back to eight distinct lines from the installed campaign.
+    const voices = {
+      americans: 'am',
+      alliance: 'ko',
+      french: 'fr',
+      germans: 'ge',
+      british: 'br',
+      africans: 'li',
+      arabs: 'ir',
+      confederation: 'cu',
+      russians: 'ru',
+      yuricountry: 'yu',
+    }
+    const base = ['msbyu01', 'msbyu02', 'msbyu03', 'msbyu04', 'msbyu05', 'itanatb', 'iseased', 'itansea']
+    const expansion = [
+      'xa2yu01',
+      'xa3yu01',
+      'xa7yu01',
+      'xs4yu02',
+      'xs6yu01',
+      'xs6yu02',
+      'xs3yu06',
+      'xa1ta02',
+    ]
+    for (let i = 1; i <= 8; i++) {
+      const add = (key: string, clip: string | undefined) => {
+        if (clip) this.index.groups[key] = { clips: [clip], volume: 95, limit: 1 }
+      }
+      add('taunt:' + i, (yr && resolve(expansion[i - 1]!)) || resolve(base[i - 1]!))
+      for (const [country, code] of Object.entries(voices))
+        add('taunt:' + country + ':' + i, resolve('tau' + code + '0' + i))
+    }
+    // Yuri Prime's hover loop is easily masked by nearby engines.
+    const hover = this.index.groups.yuriprimemoveloop
+    if (hover) hover.volume = Math.min(100, Math.round(hover.volume * 1.5))
+    // Restrict the entry lines only. Keep all the regular selection and
+    // movement responses, including the SEAL clip shared with selection.
+    for (const [id, sample] of [
+      ['tanyaprimecreated', 'itapcra'],
+      ['boriscreated', 'iborcra'],
+      ['sealcreated', 'iseased'],
+    ] as const) {
+      const group =
+        this.index.groups[id] ??
+        (id === 'sealcreated' ? this.index.groups.chronocommandocreated : undefined)
+      if (!group) continue
+      const clip = resolve(sample)
+      if (clip) this.index.groups[id] = { ...group, clips: [clip] }
+    }
     const eva = media.ini(yr && media.files.has('evamd.ini') ? 'evamd.ini' : 'eva.ini')
     this.index.briefings = briefings(eva, yr, resolve)
     for (const [faction, side] of Object.entries({ soviet: 'russian', allies: 'allied', yuri: 'yuri' })) {
@@ -247,6 +297,12 @@ export class AudioLibrary {
         if (lower(raw) === 'dummy') continue
         const sample = resolve(raw)
         if (sample) events[name] = sample
+      }
+      // The base game lacks the StructureRepaired entry in eva.ini.
+      // Accept the optional localized samples without loading the expansion.
+      if (!events.structurerepaired) {
+        const voice = resolve(side === 'allied' ? 'ceva123' : side === 'russian' ? 'csof123' : 'cyur123')
+        if (voice) events.structurerepaired = voice
       }
       for (const [alias, name] of Object.entries(announcements)) {
         const key = faction + '-' + alias

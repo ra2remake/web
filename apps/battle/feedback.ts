@@ -124,7 +124,6 @@ export const launchSounds: Record<string, string> = {
   strike: 'nukelaunch',
   teleport: 'chronospheremove',
   storm: 'weatherintro',
-  control: 'psychicdominatoractivate',
   mutate: 'geneticmutatoractivate',
   shield: 'ironcurtain',
   force: 'forceshield',
@@ -155,12 +154,38 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
     case 'production:ready':
       if (d && building(d)) announce(g, 'constructioncomplete', 2)
       break
+    case 'unit:announced': {
+      const sound = g.sprites.actor(f.unit)?.sounds.createsound
+      // The base edition has the SEAL sample but lacks a SealCreated group.
+      const cue =
+        f.unit === 'ghost' && g.sprites.sounds?.groups.sealcreated
+          ? 'sealcreated'
+          : f.unit === 'ghost' && (!sound || !g.sprites.sounds?.groups[sound])
+            ? 'chronocommandocreated'
+            : sound
+      if (cue) g.sound(cue, { bus: 'broadcast' })
+      break
+    }
     case 'production:delivered':
       announce(g, 'unitready', 1, 1800)
       if (f.factory) localSound(g, f.factory, 'createunitsound', f)
       break
-    case 'production:placed':
-      localSound(g, f.unit, 'createsound', f)
+    case 'production:primary':
+      announce(g, 'primarybuildingselected', 2, 300)
+      break
+    case 'production:placed': {
+      const cue = localSound(g, f.unit, 'createsound', f)
+      if (cue !== 'placebuilding') g.sound('placebuilding', { bus: 'ui' })
+      break
+    }
+    case 'unit:recycled':
+      {
+        const actor = g.sprites.actor(f.unit)
+        const blast = actor?.explosions[0]
+        const cue = actor?.sounds.diesound || (blast && g.sprites.animation('fx:' + blast)?.report)
+        g.sound(cue || 'blast', { at: f })
+        globalSound(g, 'entergrinder', f)
+      }
       break
     case 'production:lost':
       announce(g, 'canceled')
@@ -182,7 +207,12 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
         )
       else if (d?.group === 'civilian') announce(g, 'techbuildinglost', 2)
       break
+    case 'building:repaired':
+      if (ours) announce(g, 'structurerepaired')
+      globalSound(g, 'buildingrepaired', f)
+      break
     case 'building:entered':
+      if (g.tag(f.unit, 'engineer')) break
       if (g.view.rows.some((r) => r.x === f.x && r.y === f.y && g.tag(r.type, 'garrison'))) {
         announce(g, 'structuregarrisoned')
         globalSound(g, 'buildinggarrisoned', f)
@@ -234,6 +264,12 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
         2,
       )
       break
+    case 'ability:launched':
+      // The global Yuri sample belongs to PDFXCLD. The ground ring and
+      // impact sound follow at DominatorFireAtPercentage.
+      if (f.unit === 'control') g.sound('psychicdominatoractivate', { bus: 'broadcast' })
+      if (f.unit === 'strike') g.sound('nukesiren', { bus: 'broadcast' })
+      break
     case 'ability:activated': {
       const reveal = f.unit === 'scan' && g.budget.faction === 'yuri'
       const line = launched[f.unit]
@@ -246,7 +282,7 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
       if (f.unit === 'airdrop') announce(g, 'reinforcementshavearrived', 2)
       if (f.unit === 'storm') g.sound('weatherstrike', { at: f })
       if (f.unit === 'strike') g.sound('nukeexplosion', { at: f })
-      if (f.unit === 'control') g.sound('psychicdominatoropen', { at: f })
+      if (f.unit === 'control') g.sound('psychicdominatoropen')
       if (f.unit === 'teleport') g.sound('chronosphereopen', { at: f })
       break
     case 'unit:panic':
@@ -254,7 +290,7 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
         localSound(g, f.unit, 'voicespecialattack', f) || localSound(g, f.unit, 'voiceselect', f)
       break
     case 'unit:warpout':
-      if (!f.unit || !localSound(g, f.unit, 'chronooutsound', f)) globalSound(g, 'chronoout', f)
+      // The origin and arrival share one sample. Play it only at arrival.
       break
     case 'unit:teleport':
       if (!f.unit || !localSound(g, f.unit, 'chronoinsound', f)) globalSound(g, 'chronoin', f)
@@ -286,17 +322,22 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
       return
     }
     case 'command:result':
-      if (f.rejected && !g.auto)
+      if (f.rejected && !g.auto) {
+        g.sound('menuscold', { bus: 'ui' })
         announce(g, f.rejected === 'SITE_BLOCKED' ? 'cannotdeployhere' : 'unabletocomply')
+      }
       return
     case 'battle:trace': {
       const style = g.sprites.trace(f.weapon),
         report = style?.report
-      if (report?.length) {
+      // Flare traces repeat as long as Boris paints the target.
+      const airstrike = g.rules.strategy?.weapons[f.weapon]?.effect === 'airstrike'
+      if (report?.length && (!airstrike || f.planes)) {
         const sound = report[(f.actor ?? 0) % report.length]!
         if (!g.sprites.sounds?.groups[sound]?.loop) {
           const welding = g.rules.strategy?.weapons[f.weapon]?.effect === 'drone-repair'
-          g.sound(sound, welding ? { at: f, cooldown: 750 } : { at: f })
+          if (airstrike) g.sound(sound)
+          else g.sound(sound, welding ? { at: f, cooldown: 750 } : { at: f })
         }
       }
       if (f.planes && f.origin) {
@@ -385,7 +426,8 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
     c = r.combat!,
     prev = old?.combat
   if (!prev) {
-    if (r.own && !building(d)) localSound(g, r.type, 'createsound', r)
+    if (r.own && !building(d) && !g.tag(r.type, 'global-creation'))
+      localSound(g, r.type, 'createsound', r)
     return
   }
   if (c.attached === 'grapple' && !prev.attached) g.sound('squidattack', { at: r, cooldown: 2200 })
@@ -417,7 +459,11 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
     localSound(g, r.type, c.disabled ? 'notworkingsound' : 'workingsound', r)
     localSound(g, r.type, c.disabled ? 'deactivatesound' : 'activatesound', r)
   }
-  if (prev.deployed !== c.deployed) localSound(g, r.type, c.deployed ? 'deploysound' : 'undeploysound', r)
+  if (g.catalog[r.type]?.deployment) {
+    if (c.deploymentFrame !== undefined && prev.deploymentFrame === undefined)
+      localSound(g, r.type, c.deployed ? 'deploysound' : 'undeploysound', r)
+  } else if (prev.deployed !== c.deployed)
+    localSound(g, r.type, c.deployed ? 'deploysound' : 'undeploysound', r)
   if (prev.parked !== c.parked) localSound(g, r.type, c.parked ? 'auxsound2' : 'auxsound1', r)
   if (prev.passengers > 0 && !c.passengers && r.own && g.tag(r.type, 'garrison'))
     announce(g, 'structureabandoned')

@@ -3,6 +3,8 @@ import { record } from '@ra2remake/engine/packages/contracts/data.js'
 import type { Media } from './library.js'
 import type { Landscape } from '@ra2remake/view/apps/bridge.js'
 import type { Arsenal } from './arena.js'
+import { restoredBridge } from '@ra2remake/view/apps/render/terrain.js'
+import { houseRamps } from '@ra2remake/view/apps/render/house.js'
 import { Bank } from './bank.js'
 import { buildingArt, mobileArt, vehicleArt } from './actors.js'
 import { theaters } from './battlefield.js'
@@ -90,7 +92,15 @@ export function landscapeBank(lib: Media, field: { landscape: Landscape }) {
     .split(',')
     .map((name) => lower(name.trim()))
     .filter(Boolean)
-  for (const { name, frame } of [...decorations, ...trees.map((name) => ({ name, frame: 0 }))]) {
+  const repaired = decorations.flatMap(({ name, frame }) => {
+    const intact = restoredBridge(name)
+    return intact ? [{ name: intact, frame }] : []
+  })
+  for (const { name, frame } of [
+    ...decorations,
+    ...repaired,
+    ...trees.map((name) => ({ name, frame: 0 })),
+  ]) {
     const key = 'decor:' + name + ':' + frame
     if (seen.has(key)) continue
     seen.add(key)
@@ -213,8 +223,21 @@ function addActors(
   preview = false,
 ) {
   const buildings = new Set<string>()
+  const colors = rules.get('colors')
+  if (colors) bank.index.remaps = houseRamps(colors)
   const actors: NonNullable<typeof bank.index.actors> = (bank.index.actors = {})
   const onMap = new Set(structures)
+  const boosts = new Map<string, number>()
+  const display = rules.get('audiovisual')
+  for (const [list, k] of [
+    ['infantrytypes', 'extrainfantrylight'],
+    ['vehicletypes', 'extraunitlight'],
+    ['aircrafttypes', 'extraaircraftlight'],
+  ] as const) {
+    const gain = num(display?.[k], 0)
+    if (gain) for (const id of Object.values(rules.get(list) ?? {})) boosts.set(lower(id), gain)
+  }
+  const registered = new Set(Object.values(rules.get('animations') ?? {}).map((id) => id.toLowerCase()))
   for (const id of [...Object.keys(p.tables.products!), ...Object.keys(aliases)]) {
     const ref = aliases[id] ?? id
     const d = p.tables.products![ref] as Fields,
@@ -224,6 +247,16 @@ function addActors(
     if (d.group === 'civilian' && !onMap.has(id)) continue
     const rule = rules.get(ref) ?? {}
     actors[id] = actorStyle(rule, art.get(String(appearance?.art)) ?? {}, appearance)
+    if (!appearance && ref === 'terrain:tree') {
+      // Terrain obstacles normally draw their individual map decorations.
+      // Give the generic product a preview when the showroom requests it.
+      const tree = bank.find('tree01', false, true)
+      if (tree) {
+        bank.part('actor:' + id, tree, 0, 'iso')
+        bank.part('actor:' + id + ':shadow', tree, 1, 'shadow')
+        continue
+      }
+    }
     if (!appearance) {
       bank.warn(id, 'missing appearance')
       continue
@@ -262,6 +295,8 @@ function addActors(
       if (appearance.cameo)
         bank.part('icon:' + id, bank.find(String(appearance.cameo), false), 0, 'cameo')
       const style = actors[id]!
+      const boost = boosts.get(ref)
+      if (boost) style.extraLight = boost
       if (d.special && rule.superweapon) {
         style.abilityKey = lower(rule.superweapon)
         const cameo = lower(rules.get(style.abilityKey)?.sidebarimage)
@@ -271,7 +306,45 @@ function addActors(
         vehicleArt(bank, key, name, rule, data, style, art)
         continue
       }
-      const file = bank.find(name, !!appearance.theater, yes(data.theater))
+      // GAGREEN refers to a theater tile. A null SHP is only its
+      // placeholder, so retain the tile's own centre and palette.
+      if (name === 'null' && rule.totile) {
+        const bytes = bank.source.bytes(lower(rule.totile) + '.' + bank.extension)
+        const tile = bytes && tmp(bytes, 0)
+        if (tile) {
+          bank.add(key, tile, 'iso')
+          continue
+        }
+      }
+      // Stock GADUMY names a theater-specific NTIRON, but the supplied
+      // packages include the generic NGIRON. Prefer a real override.
+      let file =
+        bank.find(name, !!appearance.theater, yes(data.theater)) ??
+        (ref === 'gadumy' && name === 'ntiron' ? bank.find(name, true) : undefined)
+      if (!file && name === ref) {
+        // The four stop signs also ship as terrain SHPs, with a dedicated
+        // palette and shadow plane. Let any explicit building win.
+        if (ref === 'caarmr') {
+          // No CAARMR sprite in the supplied RA2 MIX. The substitute uses
+          // the same 4x4 foundation. Keep the original type and rules.
+          file = bank.find('cawash04')
+          if (file) bank.warn(id, 'using CAWASH04 for missing armory')
+        }
+        const sign: Record<string, string> = {
+          casin01n: 'sign03',
+          casin01e: 'sign04',
+          casin01w: 'sign05',
+          casin01s: 'sign06',
+        }
+        if (sign[ref]) {
+          const fallback = bank.find(sign[ref]!, false, true)
+          if (fallback && bank.get(fallback)) {
+            bank.part(key, fallback, 0, 'iso')
+            bank.part(key + ':shadow', fallback, 1, 'shadow')
+            continue
+          }
+        }
+      }
       if (!file || !bank.get(file)) {
         bank.warn(id, 'missing sprite ' + name)
         continue
@@ -291,6 +364,7 @@ function addActors(
           bunker,
           Math.round(num(rules.get('general')?.builduptime, 0.06) * 900),
           preview,
+          registered,
         )
       } else {
         mobileArt(bank, key, file, rule, data, style, art.get(String(appearance.sequence)))
@@ -313,6 +387,20 @@ function addActors(
     const copy: typeof frame = [...frame]
     copy[3] += buildingOffsetY
     bank.index.frames[key] = copy
+    // One fixed extent for every state, including moving cranes, flags
+    // and construction strips. Never size the camera to a single pose.
+    const id =
+      named.find((id) => key.startsWith('actor:' + id + ':') || key === 'actor:' + id) ??
+      key.slice(6).split(':')[0]!
+    const actor = actors[id]
+    if (actor) {
+      const [w, h, x, y] = copy
+      const box = (actor.bounds ??= { left: x, top: y, right: x + w, bottom: y + h })
+      box.left = Math.min(box.left, x)
+      box.right = Math.max(box.right, x + w)
+      box.top = Math.min(box.top, y)
+      box.bottom = Math.max(box.bottom, y + h)
+    }
   }
 }
 
@@ -329,6 +417,7 @@ export function unitBank(
     art = lib.ini(yr ? 'artmd.ini' : 'art.ini'),
     rules = lib.ini(yr ? 'rulesmd.ini' : 'rules.ini')
   pointerArt(bank)
+  insigniaArt(bank)
   const wrench = bank.find('wrench', false)
   if (wrench)
     bank.sequence(
@@ -348,6 +437,15 @@ export function unitBank(
   })
   effectArt(bank, art, rules)
   return bank
+}
+
+export function insigniaArt(bank: Bank) {
+  const pips = bank.find('pips', false)
+  const colors = bank.source.bytes('palette.pal')
+  if (!pips || !colors || colors.length < 768) return
+  bank.index.colors.pips = palette(colors)
+  bank.part('status:rank1', pips, 14, 'pips')
+  bank.part('status:rank2', pips, 15, 'pips')
 }
 
 export function pointerArt(bank: Bank) {

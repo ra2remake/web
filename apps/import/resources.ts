@@ -101,7 +101,7 @@ export class MediaStack implements Media {
   readonly warnings: MissingMedia[] = []
   readonly atlas
   constructor(
-    readonly metadata: Pick<Library, 'atlas' | 'ini'>,
+    readonly metadata: Pick<Library, 'atlas' | 'ini'> & Pick<Media, 'voxelNormals'>,
     layers: MediaLayer[],
   ) {
     this.atlas = metadata.atlas
@@ -110,6 +110,9 @@ export class MediaStack implements Media {
       for (const [id, path] of layer.files) this.files.set(id, path)
       for (const [id, path] of layer.music) this.music.set(id, path)
     }
+  }
+  get voxelNormals() {
+    return this.metadata.voxelNormals
   }
   bytes(name: string) {
     const path = this.files.get(name)

@@ -47,7 +47,9 @@ export function battlePacks() {
     yrCore = hasExtended ? component(extended) : extended,
     yr = hasExpansion ? component(expansion) : expansion
   const ra2View = component(roster, true),
-    yrView = component(expansion, true)
+    yrView = hasExpansion
+      ? component(expansion, true)
+      : splitLayers({ ...expansion, presentation: {} })[1]!
   function data(list: Pack[]) {
     const { tables, presentation } = compose(list)
     return { tables, presentation, diagnostics: [] as string[] }

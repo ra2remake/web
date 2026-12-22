@@ -1,14 +1,16 @@
+import { designationTint } from '@ra2remake/view/apps/render/laser.js'
+import { damagedAt, postDamaged, heightPixels } from './motion.js'
 import { SpriteLayer } from './sprite-layer.js'
 import { paintCrater } from './scars.js'
 import { Markers } from './markers.js'
 import { coarseClip } from '@ra2remake/view/apps/render/viewport.js'
 import { contains } from '@ra2remake/view/apps/render/isometric.js'
 import { tr } from '@ra2remake/view/mods/language.js'
-import { isWater } from './particles.js'
+import { isWater, fx } from './particles.js'
 import { drawPlans } from './plans.js'
 import { isEngine } from './motion.js'
 import { EnvironmentAudio } from './ambience.js'
-import { castShadow, paintActor, tracks } from './actors.js'
+import { castShadow, paintActor, tracks, factoryInterior } from './actors.js'
 import type { Sprite } from './motion.js'
 import { sprite } from './motion.js'
 import {
@@ -16,14 +18,16 @@ import {
   siteOrigin,
   siteClear,
   withinBase,
+  withinForceShield,
+  building,
   CELL,
   wallLine,
   allied,
 } from '@ra2remake/engine/modules/tactics/api.js'
-import { magneticBeam } from './gunfire.js'
+import { designationBeam, magneticBeam, magneticRay, temporalBeam } from './gunfire.js'
 import { mount } from './actors.js'
 import { heading } from './motion.js'
-import { paintEffects } from './effects.js'
+import { paintEffects, paintSky } from './effects.js'
 import type { Row, Point } from '@ra2remake/engine/modules/tactics/api.js'
 import { canPlace, occupied } from '@ra2remake/engine/apps/briefing.js'
 import { Client, element } from './client.js'
@@ -56,6 +60,7 @@ export class Scene {
   private readonly walls = new Map<number, Row>()
   private readonly traffic = new Set<number>()
   private readonly links: Row[] = []
+  private readonly painted = new Map<number, ReturnType<typeof designationTint>>()
   private trafficReady = false
   onLoops?: (sources: ReadonlyMap<string, Point>) => void
   private readonly ambience: EnvironmentAudio
@@ -71,8 +76,14 @@ export class Scene {
   }
   private alpha = 1
   private now = 0
-  sprite(row: Row): Sprite {
-    return sprite(this.game, this.land, row, this.alpha, this.now)
+  sprite(row: Row, fraction?: number): Sprite {
+    return sprite(
+      this.game,
+      this.land,
+      row,
+      fraction ?? this.alpha,
+      fraction === undefined ? this.now : this.game.time + fraction,
+    )
   }
   private picked: { point: Point; row: Row | undefined } | undefined
   pick(point: Point) {
@@ -183,7 +194,7 @@ export class Scene {
       ore = sight.oreRevision
     const last = this.placement
     if (last && last.rows === rows && last.sight === sight && last.ore === ore) return last.blocked
-    const blocked = occupied(g.publicMap, rows, g.knownOre.values(), g.broken)
+    const blocked = occupied(g.publicMap, rows, g.knownOre.values(), g.broken, g.budget.rubble)
     this.placement = { rows, sight, ore, blocked }
     return blocked
   }
@@ -246,16 +257,27 @@ export class Scene {
     this.picked = undefined
     this.roster.length = 0
     this.links.length = 0
+    this.painted.clear()
     this.trafficReady = false
     for (const row of g.view.rows) {
       // A beam can cross the viewport with its source outside it.
-      if (row.combat?.tractor) this.links.push(row)
+      if (row.combat?.tractor || row.combat?.designating) this.links.push(row)
+      const mark = row.combat?.designating
+      if (mark)
+        this.painted.set(
+          mark.target,
+          designationTint(this.now - mark.start, g.sprites.trace(mark.weapon)?.targetColorAdd),
+        )
       if (!row.combat?.inbound && !contains(clip, (row.x - row.y) * 30, (row.x + row.y) * 15)) continue
       const current = this.sprite(row)
-      if (land.inView(current.pos)) this.roster.push(current)
+      if (
+        land.inView(current.pos) ||
+        (current.lift > 0 && land.inView({ x: current.pos.x, y: current.pos.y - current.lift }))
+      )
+        this.roster.push(current)
     }
   }
-  draw(fraction?: number) {
+  draw(fraction?: number, showHealth = true, aftermath = 0) {
     this.alpha = Math.max(0, Math.min(1, fraction ?? 1))
     this.now = this.game.time + (fraction === undefined ? 0 : this.alpha)
     const { game: g, ctx: c, land } = this
@@ -271,7 +293,10 @@ export class Scene {
         age = this.now - spot.at
       if (age < 1 || !land.inView(p, 36)) continue
       c.save()
-      c.globalAlpha *= Math.max(0, Math.min(0.74, (1350 - age) / 300))
+      c.globalAlpha *= Math.max(
+        0,
+        Math.min(spot.image.startsWith('ground:') ? 1 : 0.74, (1350 - age) / 300),
+      )
       c.translate(p.x, p.y)
       c.scale(spot.scale, spot.scale)
       if (spot.image.startsWith('crater:')) {
@@ -279,6 +304,12 @@ export class Scene {
       } else g.sprites.draw(c, spot.image, 0, 0)
       c.restore()
     }
+    if (g.budget.rubble)
+      for (const at of g.budget.rubble) {
+        const p = land.iso(at)
+        if (!land.inView(p, 300)) continue
+        g.sprites.draw(c, 'actor:' + at.type + ':rubble', p.x, p.y, 0)
+      }
     const at = this.pointer ? land.pick(this.pointer) : undefined
     this.collect()
     this.ambience.advance(g, this.roster, this.now)
@@ -299,26 +330,39 @@ export class Scene {
         take(style.ambientsound, r, pos)
         if (r.own?.status?.bomb) take(g.sprites.sounds?.globals.bombticking, r, pos)
         if (r.combat?.draining) take(g.sprites.animation('fx:drain')?.report, r, pos)
-        if (r.hp * 2 <= r.maxHp && g.catalog[r.type]!.group !== 'infantry')
+        if (
+          building(g.catalog[r.type]!)
+            ? (g.sprites.actor(r.type)?.windows?.length
+                ? postDamaged(g.rules, r)
+                : damagedAt(g.rules, r)) && g.sprites.actor(r.type)?.fireOffsets?.length
+            : r.hp * 4 < r.maxHp && g.catalog[r.type]!.group !== 'infantry'
+        )
           take(g.sprites.animation('fx:fire01')?.report, r, pos)
         if (r.own?.status?.charge === g.catalog[r.type]!.charge && g.catalog[r.type]?.special) {
           const key = 'actor:' + r.type + ':'
           if (this.now - (g.motion.get(r.id)?.charge ?? -1000) >= g.sprites.duration(key + 'arming'))
             take(g.sprites.animation(key + 'ready')?.report, r, pos)
         }
-        if (r.combat?.moving && !isEngine(g, r)) take(style.movesound, r, pos)
+        const flying = g.catalog[r.type]?.fixedWing && r.combat?.offset && r.combat.altitude
+        if ((r.combat?.moving || flying) && !isEngine(g, r)) take(style.movesound, r, pos)
         const fired = g.firing.get(r.id)
         if (fired && g.time - fired.tick <= 8)
           take(g.sprites.trace(fired.signal.weapon)?.report?.[0], r, pos)
       }
       for (const { tick, signal } of g.notices) {
-        if (signal.type !== 'battle:trace' || !signal.planes) continue
+        if (
+          signal.type !== 'battle:trace' ||
+          !signal.planes ||
+          (signal.origin && g.catalog[signal.origin.unit]?.strikeTeam?.aircraft)
+        )
+          continue
         const left = signal.due + 1 - this.now
         if (this.now >= tick && left < 22 && left > -24) {
           const target = { x: signal.aimX, y: signal.aimY }
           take('migmoveloop', target, land.iso(target))
         }
       }
+      if (g.origin) take('chronosphereselect', g.origin, land.iso(g.origin))
       this.ambience.mix(g, land, sources)
       this.onLoops(sources)
     }
@@ -465,23 +509,24 @@ export class Scene {
         const highlight = g.selected.has(r.id) || this.hover?.id === r.id
         if (!sprite.building) tracks(c, g, visible, this.now)
         if (sprite.building) {
-          g.sprites.draw(c, key + ':base', pos.x, pos.y, paintOwner(r))
+          const tint = this.painted.get(r.id)
+          const base = () => g.sprites.draw(c, key + ':base', pos.x, pos.y, paintOwner(r))
+          if (tint) g.sprites.tintActor(tint, base)
+          else base()
           // Ground selection belongs behind the open roof and factory interior.
           if (highlight) this.indicator(sprite)
           const gate = r.combat?.gate
           if (gate?.air && g.sprites.exists(key + ':roofopen') && g.sprites.exists(key + ':roof')) {
             sprite.roof = true
-            if (r.hp * 2 > r.maxHp || !g.sprites.draw(c, key + ':roof:damaged', pos.x, pos.y, r.owner))
-              g.sprites.draw(c, key + ':roof', pos.x, pos.y, r.owner)
           } else if (!gate?.air && d.exit && g.sprites.exists(key + ':open')) {
             const busy = !!gate || this.occupiedGate(r)
             if (busy) this.openUntil.set(r.id, g.time + 6)
             if (this.openUntil.has(r.id)) {
               sprite.open = true
-              if (r.hp * 2 > r.maxHp || !g.sprites.draw(c, key + ':apron:damaged', pos.x, pos.y, r.owner))
-                g.sprites.draw(c, key + ':apron', pos.x, pos.y, r.owner)
             }
           }
+          if (tint) g.sprites.tintActor(tint, () => factoryInterior(c, g, sprite))
+          else factoryInterior(c, g, sprite)
           castShadow(c, g, sprite, this.now, g.tag(r.type, 'wall') ? this.connected(r) : 0)
         } else if (!castShadow(c, g, visible, this.now, 0)) {
           this.markers.shadow(c, pos.x + 4, pos.y + 2, d.group === 'infantry' ? 7 : air ? 19 : 17)
@@ -496,15 +541,90 @@ export class Scene {
         layer?.flush()
         this.drawRoutes()
       }
+      // WaveClass is depth tested. A beam reaching a power plant
+      // disappears behind its facade, and leaves the turret visible.
+      for (const row of this.links) {
+        const mark = row.combat?.designating
+        const link = mark ?? row.combat?.tractor
+        if (!link) continue
+        const style = g.sprites.trace(link.weapon)
+        if (!mark && !style?.magnetic) continue
+        const victim = g.row(link.target)
+        if (!victim) continue
+        const a = this.sprite(row),
+          b = this.sprite(victim)
+        if (!land.inView(a.pos, 340) && !land.inView(b.pos, 340)) continue
+        const box = g.catalog[victim.type]!
+        const anchor = b.building
+          ? {
+              x: b.pos.x + 15 * (box.width - box.height),
+              y: b.pos.y + 7.5 * (box.width + box.height - 2),
+            }
+          : { x: b.pos.x, y: b.pos.y - b.lift }
+        const actor = g.sprites.actor(row.type)
+        const slot =
+          actor?.mounts[link.weapon] ??
+          (mark ? actor?.mounts.secondary : undefined) ??
+          actor?.mounts.primary
+        if (mark) {
+          const offset = slot ? mount(heading(row, victim), slot[0], slot[1], slot[2]) : { x: 0, y: -14 }
+          const start = { x: a.pos.x + offset.x, y: a.pos.y + offset.y - a.lift }
+          const color = g.sprites.laserColor(row.owner) ?? '#ff5555'
+          // The live pointer terminates on the ground under the marked
+          // structure and can be hidden by the walls and roof.
+          layer?.flush()
+          designationBeam(c, start, anchor, this.now, color)
+          continue
+        }
+        if (!style?.magnetic) continue
+        const ray = magneticRay(
+          { x: a.pos.x, y: a.pos.y - a.lift },
+          anchor,
+          heading(row, victim),
+          a.heading,
+          slot,
+          actor?.turret?.offset ?? 0,
+          style.magnetic,
+        )
+        layer?.flush()
+        const overlay = magneticBeam(
+          c,
+          ray.start,
+          ray.end,
+          this.now,
+          style.magnetic,
+          style.color,
+          link.start === undefined ? 20 : this.now - link.start,
+          ray.cross,
+          victim.combat?.altitude ?? 0,
+        )
+        if (overlay)
+          queue.push({
+            depth: actorDepth(g, b, this.now) + 0.1,
+            paint: () => {
+              layer?.flush()
+              overlay()
+            },
+          })
+      }
       queue.sort((a, b) => a.depth - b.depth)
       for (const item of queue) item.paint()
+      // Keep emission order when two launch rails overlap in projection.
+      // The newest flame covers the spent smoke of the previous rocket.
+      for (const plume of g.exhaust.items) {
+        const p = land.iso(plume)
+        p.x += 30 * (plume.dx - plume.dy)
+        p.y += 15 * (plume.dx + plume.dy) - heightPixels(plume.lift)
+        if (!land.inView(p, 90)) continue
+        for (let i = 0; i < plume.layers; i++) fx(c, g, p, plume.name, this.now - plume.tick)
+      }
     } finally {
       this.markers.layer = g.sprites.layer = g.ground.layer = undefined
       layer?.end()
     }
     for (const row of this.links) {
       const link = row.combat?.tractor
-      if (!link) continue
+      if (!link || g.sprites.trace(link.weapon)?.magnetic) continue
       const victim = g.row(link.target)
       if (!victim) continue
       const a = this.sprite(row),
@@ -520,15 +640,44 @@ export class Scene {
       const slots = g.sprites.actor(row.type)?.mounts
       const slot = slots?.[link.weapon] ?? slots?.primary
       const offset = slot ? mount(heading(row, victim), slot[0], slot[1], slot[2]) : { x: 0, y: -14 }
-      magneticBeam(c, { x: a.pos.x + offset.x, y: a.pos.y + offset.y - a.lift }, endpoint, this.now)
+      const start = { x: a.pos.x + offset.x, y: a.pos.y + offset.y - a.lift }
+      if (g.rules.strategy?.weapons[link.weapon]?.effect === 'erase')
+        temporalBeam(c, start, endpoint, this.now)
+      else magneticBeam(c, start, endpoint, this.now)
     }
     for (const seg of g.budget.beams ?? []) {
       const a = land.iso(seg.a),
         b = land.iso(seg.b)
-      magneticBeam(c, { x: a.x, y: a.y - 17 }, { x: b.x, y: b.y - 42 }, this.now)
+      const draw = seg.temporal ? temporalBeam : magneticBeam
+      draw(c, { x: a.x, y: a.y - 17 }, { x: b.x, y: b.y - 42 }, this.now)
     }
-    if (g.notices.length) paintEffects(c, g, land, this.now)
+    if (g.notices.length || g.view.info.seekers?.length) paintEffects(c, g, land, this.now + aftermath)
     land.fog(c)
+    paintSky(c, g, this.now + aftermath, g.budget.storm === 'active', g.budget.dominatorUntil)
+    // CHRONOAR loops on the local source selection only. No order or
+    // ability:origin event is sent until the destination is confirmed.
+    if (g.tool === 'special' && g.origin) {
+      const p = land.iso(g.origin)
+      const frame = g.sprites.sample('fx:chronoIn', this.now - g.originTick, 'loop')
+      g.sprites.draw(c, 'fx:chronoIn', p.x, p.y - 5, g.player, frame)
+    }
+    // The inbound order can originate in shroud.
+    if (g.budget.intentLines?.length) {
+      this.routes.clear()
+      for (const line of g.budget.intentLines)
+        this.addRoute(land.iso(line.from), land.iso(line.to), line.attack ? '#ff6c54' : '#dc89ff')
+      this.drawRoutes()
+    }
+    if (g.selected.size && g.tool === 'select') {
+      const shown = new Set<string>()
+      for (const r of g.choices) {
+        if (!building(g.catalog[r.type]!)) continue
+        const key = r.owner + ':' + r.type
+        if (shown.has(key)) continue
+        shown.add(key)
+        this.coverage(r.type, r.owner)
+      }
+    }
     if (g.drafts.active || g.selected.size) drawPlans(c, g, land, this.now)
     this.labels.length = 0
     this.markers.beginOverlay(c, this.roster.length)
@@ -547,16 +696,18 @@ export class Scene {
       }
       if (s.row.combat?.rank) this.insignia(s)
       if (
-        g.healthBars ||
-        g.selected.has(s.row.id) ||
-        this.hover?.id === s.row.id ||
-        (s.row.own && s.row.hp < s.row.maxHp)
+        showHealth &&
+        (g.healthBars ||
+          g.selected.has(s.row.id) ||
+          this.hover?.id === s.row.id ||
+          (s.row.own && s.row.hp < s.row.maxHp))
       )
         this.health(s)
     }
     this.markers.endOverlay(c)
     // Hover labels, ammunition and power status stay above clustered bars.
     for (const { row, x, y, width } of this.labels) this.caption(row, x, y, width)
+    g.signals.draw(c, land)
     const mark = this.beacon
     if (mark && this.now - mark.time < 14) {
       const point = land.iso(mark.at)
@@ -577,11 +728,24 @@ export class Scene {
     if (at && g.tool === 'place' && g.build) this.preview(at)
     else if (at && g.tool === 'special') {
       const launcher = g.row(g.launcher)
-      const size = launcher ? g.catalog[launcher.type]!.range : 2
+      const ability = launcher && g.catalog[launcher.type]!.special
+      const native = g.rules.strategy?.timing
+      const product = launcher && g.catalog[launcher.type]
+      const blast = product?.payload && g.rules.weapons[product.payload]
+      const size =
+        native && ability === 'storm'
+          ? g.rules.strategy!.stormRadius
+          : native && ability === 'strike' && blast
+            ? blast.radius / CELL
+            : (product?.range ?? 2)
       const p = land.iso(at)
       c.beginPath()
-      const ability = launcher && g.catalog[launcher.type]!.special
-      if (ability === 'shield' || ability === 'teleport' || ability === 'control') {
+      if (
+        ability === 'shield' ||
+        ability === 'teleport' ||
+        ability === 'control' ||
+        (native && ability === 'storm')
+      ) {
         diamond(c, land.iso({ x: at.x - size, y: at.y - size }), 2 * size + 1, 2 * size + 1)
       } else c.ellipse(p.x, p.y, size * 42, size * 21, 0, 0, Math.PI * 2)
       c.strokeStyle = '#ffcc6b'
@@ -589,6 +753,28 @@ export class Scene {
       c.lineWidth = 1.5
       c.fill()
       c.stroke()
+      if (native && ability === 'control' && blast) {
+        c.beginPath()
+        const radius = blast.radius / CELL
+        c.ellipse(p.x, p.y, radius * 42, radius * 21, 0, 0, Math.PI * 2)
+        c.strokeStyle = '#f38a68'
+        c.stroke()
+      }
+      if (native && ability === 'force') {
+        c.strokeStyle = '#8edcff'
+        for (const row of g.view.rows) {
+          const card = g.catalog[row.type]!
+          if (
+            !building(card) ||
+            !allied(g.rules, g.player, row.owner) ||
+            !withinForceShield(g.rules, at, row, card, size)
+          )
+            continue
+          c.beginPath()
+          diamond(c, land.iso(row), card.width, card.height)
+          c.stroke()
+        }
+      }
     }
     if (this.drag && this.pointer && boxDrag(this.drag, this.pointer)) {
       const a = land.world(this.drag),
@@ -603,8 +789,15 @@ export class Scene {
   }
   private actor(s: Sprite) {
     const mask = s.building && this.game.tag(s.row.type, 'wall') ? this.connected(s.row) : 0
-    if (!paintActor(this.ctx, this.game, s, this.now, mask))
-      this.placeholder(s, Math.round(s.pos.x), Math.round(s.pos.y - s.lift))
+    const mark = s.building && this.painted.get(s.row.id)
+    const draw = () => paintActor(this.ctx, this.game, s, this.now, mask)
+    let visible = false
+    if (mark) {
+      this.game.sprites.tintActor(mark, () => {
+        visible = draw()
+      })
+    } else visible = draw()
+    if (!visible) this.placeholder(s, Math.round(s.pos.x), Math.round(s.pos.y - s.lift))
   }
   // Keep mod prototypes and incomplete local installations playable.
   private placeholder(s: Sprite, x: number, y: number) {
@@ -689,12 +882,15 @@ export class Scene {
       if (target) {
         const to = this.land.iso(target)
         const color = o.kind === 'attack' || o.kind === 'bombard' ? '#ff4939' : '#b4ff75'
-        let path = this.routes.get(color)
-        if (!path) this.routes.set(color, (path = new Path2D()))
-        path.moveTo(p.x, p.y)
-        path.lineTo(to.x, to.y)
+        this.addRoute(p, to, color)
       }
     }
+  }
+  private addRoute(a: { x: number; y: number }, b: { x: number; y: number }, color: string) {
+    let path = this.routes.get(color)
+    if (!path) this.routes.set(color, (path = new Path2D()))
+    path.moveTo(a.x, a.y)
+    path.lineTo(b.x, b.y)
   }
   private drawRoutes() {
     const {
@@ -720,8 +916,9 @@ export class Scene {
       d = g.catalog[r.type]!
     const x = Math.round(pos.x + (d.width - d.height) * 15)
     if (r.combat?.repairing) {
+      const repairTicks = g.motion.get(r.id)?.repairTicks ?? 0
       const y = Math.round(pos.y + (d.width + d.height - 2) * 7.5 - 31)
-      if (!g.sprites.draw(c, 'status:repair', x, y, 0, this.now / 3)) {
+      if (!g.sprites.draw(c, 'status:repair', x, y, 0, repairTicks / 3)) {
         c.fillStyle = '#9bff85'
         c.fillRect(x - 8, y - 2, 16, 4)
         c.fillRect(x - 2, y - 8, 4, 16)
@@ -746,6 +943,16 @@ export class Scene {
   private insignia(s: Sprite) {
     const small = this.game.catalog[s.row.type]!.group === 'infantry',
       z = this.land.zoom
+    const medal = 'status:rank' + s.row.combat!.rank
+    if (
+      this.game.sprites.draw(
+        this.ctx,
+        medal,
+        s.pos.x + (small ? 5 : 10),
+        s.pos.y - s.lift + (small ? 1 : 5),
+      )
+    )
+      return
     const scale = Math.max(0.78, Math.min(1.2, z)) / z
     this.markers.rank(
       this.ctx,
@@ -765,7 +972,10 @@ export class Scene {
       y = Math.round(pos.y) - (s.building ? 55 : air ? s.lift + 35 : d.group === 'infantry' ? 36 : 33)
     const selected = g.selected.has(r.id)
     const h = selected ? Math.max(6, Math.ceil(4 / this.land.zoom)) : 4
-    this.markers.health(c, x, y, w, h, ratio, selected)
+    const scenery =
+      !r.owner &&
+      (g.tag(r.type, 'scenery') || g.tag(r.type, 'repairhut') || /^(calit|tibtre|tstlamp)/.test(r.type))
+    if (!g.tag(r.type, 'wall') && !scenery) this.markers.health(c, x, y, w, h, ratio, selected)
     if (r.combat?.care) {
       const flash = g.time - (r.combat.healedAt ?? -100) < 10
       this.markers.care(c, x - 10, y + h / 2, r.combat.care, flash)
@@ -815,6 +1025,51 @@ export class Scene {
       c.fillText(meta.disabled ? 'ϟ' : '$', x + w + 3, y + 6)
     }
   }
+  // Placement and selection share the radius, center and styles. Use only
+  // published rows so a range ring can never disclose an unseen building.
+  private coverage(type: string, owner: number, preview?: Point) {
+    const { game: g, ctx: c, land } = this
+    const d = g.catalog[type]!
+    if (!building(d) || !(d.group === 'defense' || d.gapRadius || d.psychicDetectionRadius)) return
+    const unit = g.rules.units[type]!
+    const range = Math.max(
+      d.gapRadius,
+      d.psychicDetectionRadius ?? 0,
+      ...[...unit.weapons, d.secondary, ...d.antiAir].map((k) => (g.rules.weapons[k]?.range ?? 0) / CELL),
+    )
+    if (!range) return
+    const radius = 30 * Math.SQRT2 * range
+    const ring = (origin: Point, focus: boolean) => {
+      // Psychic detection uses the simulation's central tile even on a
+      // two-by-two foundation. Other towers keep their foundation center.
+      const center = d.psychicDetectionRadius
+        ? land.iso({ x: origin.x + Math.floor(d.width / 2), y: origin.y + Math.floor(d.height / 2) })
+        : land.iso(origin)
+      if (!land.inView(center, radius + 60)) return
+      c.save()
+      c.lineWidth = (focus ? 2 : 1.5) / land.zoom
+      if (!focus) c.setLineDash([7 / land.zoom, 4 / land.zoom])
+      c.strokeStyle = focus ? '#fff379' : '#71daff'
+      c.fillStyle = focus ? '#ffe7550e' : '#42d6ff08'
+      c.beginPath()
+      c.ellipse(
+        center.x + (d.psychicDetectionRadius ? 0 : 15 * (d.width - d.height)),
+        center.y + (d.psychicDetectionRadius ? 0 : 7.5 * (d.width + d.height - 2)),
+        radius,
+        radius / 2,
+        0,
+        0,
+        Math.PI * 2,
+      )
+      c.fill()
+      c.stroke()
+      c.restore()
+    }
+    for (const r of g.view.rows)
+      if (r.owner === owner && r.type === type && (preview || !g.selected.has(r.id))) ring(r, false)
+    if (preview) ring(preview, true)
+    else for (const r of g.choices) if (r.owner === owner && r.type === type) ring(r, true)
+  }
   private preview(at: Point) {
     const { game: g, ctx: c, land } = this
     const { point, valid, d, extension, blocked } = this.site(at),
@@ -834,35 +1089,7 @@ export class Scene {
           withinBase(point, d, r, a)
         )
       })
-    const range = Math.max(
-      d.gapRadius,
-      ...[...unit.weapons, d.secondary, ...d.antiAir].map((k) => (g.rules.weapons[k]?.range ?? 0) / CELL),
-    )
-    if (range > 0 && (d.group === 'defense' || d.gapRadius)) {
-      const ring = (origin: Point, preview: boolean) => {
-        const center = land.iso(origin)
-        c.save()
-        c.lineWidth = (preview ? 2 : 1.5) / land.zoom
-        if (!preview) c.setLineDash([7 / land.zoom, 4 / land.zoom])
-        c.strokeStyle = preview ? '#fff379' : '#71daff'
-        c.fillStyle = preview ? '#ffe7550e' : '#42d6ff08'
-        c.beginPath()
-        c.ellipse(
-          center.x + 15 * (d.width - d.height),
-          center.y + 7.5 * (d.width + d.height - 2),
-          30 * Math.SQRT2 * range,
-          15 * Math.SQRT2 * range,
-          0,
-          0,
-          Math.PI * 2,
-        )
-        c.fill()
-        c.stroke()
-        c.restore()
-      }
-      for (const r of g.view.rows) if (r.owner === g.player && r.type === g.build) ring(r, false)
-      ring(point, true)
-    }
+    this.coverage(g.build, g.player, point)
     c.lineWidth = 1.55 / land.zoom
     for (let j = 0; j < d.height; j++)
       for (let i = 0; i < d.width; i++) {

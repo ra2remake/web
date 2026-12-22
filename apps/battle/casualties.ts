@@ -1,9 +1,18 @@
 import type { Point, Signal, WitnessedUnit } from '@ra2remake/engine/modules/tactics/api.js'
-import { building } from '@ra2remake/engine/modules/tactics/api.js'
+import {
+  building,
+  planeDrift,
+  planeHeight,
+  wreckHeight,
+  debrisPlan,
+  debrisHeight,
+  wreckBlasts,
+  type Debris,
+} from '@ra2remake/engine/modules/tactics/api.js'
 import { isWater } from './particles.js'
-import { fx, contact, glow, sparks } from './particles.js'
+import { fx, contact, glow, sparks, airLift, offsetPixels } from './particles.js'
 import type { EffectView } from './particles.js'
-import { direction } from './motion.js'
+import { direction, heightPixels } from './motion.js'
 
 type Context = CanvasRenderingContext2D
 type Hit = Extract<Signal, { subject?: WitnessedUnit }>
@@ -20,6 +29,17 @@ export function crashDelay(g: Pick<EffectView, 'sprites' | 'rules'>, u: Witnesse
   if (g.rules.strategy?.products[u.unit]?.group !== 'infantry') return 13
   const key = 'actor:' + u.unit + ':tumble:' + (u.facing % 8)
   return Math.max(8, Math.min(25, Math.round(g.sprites.duration(key)) || 13))
+}
+
+function fallLift(g: EffectView, u: WitnessedUnit, n: number, duration: number) {
+  const cfg = g.rules.strategy,
+    d = cfg?.products[u.unit],
+    jet = d?.jumpjet
+  if (d?.fixedWing && u.crash?.height !== undefined) {
+    return n >= duration ? 0 : heightPixels(planeHeight(u.crash.height, n))
+  }
+  if (jet && u.crash?.height !== undefined) return heightPixels(wreckHeight(jet, u.crash.height, n))
+  return duration ? airLift(g, u) * (1 - (n / duration) ** 2) : 0
 }
 
 function infantry(
@@ -40,9 +60,9 @@ function infantry(
   if (u.airborne) {
     const pose = key + 'tumble:' + dir
     const length = crashDelay(g, u),
-      lift = b.actor(u.unit)?.lift ?? 55
+      lift = airLift(g, u)
     if (n < length) {
-      const at = { x: p.x, y: p.y + lift * (n / length) ** 2 }
+      const at = { x: p.x, y: p.y + lift - fallLift(g, u, n, length) }
       const body = b.size(pose) ? pose : key + 'hover:' + dir
       b.draw(c, body, at.x, at.y, u.owner, b.sample(body, n, 'once'))
       fx(c, g, at, 'smokey', n)
@@ -57,7 +77,7 @@ function infantry(
     fx(c, g, p, 'h2o_exp3', n)
     return
   }
-  if (how >= 3 && b.size('fx:die' + how)) {
+  if (how >= 3 && !(how === 9 && g.rules.strategy?.products[u.unit]?.jumpjet) && b.size('fx:die' + how)) {
     if (how === 4) {
       // FLAMEGUY starts with 32 runs of six directional frames.
       const age = n * 0.75
@@ -93,6 +113,61 @@ function infantry(
   c.restore()
 }
 
+// Compute a tire's diminishing bounces independently of the view rate.
+// A falling SHP instead disappears on contact and the simulation emits
+// its expire effect at that exact point.
+function tireHeight(speed: number, t: number) {
+  let z = 30
+  for (let i = 0; i < Math.floor(t); i++) {
+    speed -= 1.4
+    z += speed
+    if (z <= 0) {
+      z = 0
+      speed *= -0.8
+      if (speed < 2) break
+    }
+  }
+  return z
+}
+const trajectories = new WeakMap<WitnessedUnit, Debris[]>()
+function wreckPieces(c: Context, g: EffectView, p: Point, u: WitnessedUnit, n: number) {
+  if (u.debrisSeed === undefined) return
+  let parts = trajectories.get(u)
+  if (!parts) {
+    parts = debrisPlan(g.rules, u.unit, u.debrisSeed)
+    trajectories.set(u, parts)
+  }
+  for (const [i, part] of parts.entries()) {
+    const tire = part.image === 'tire'
+    const point = (t: number) => {
+      const step = tire ? Math.min(68, t) : t
+      const ground = offsetPixels(p, { x: part.x * step, y: part.y * step })
+      const lift = tire ? tireHeight(part.lift, t) : debrisHeight(part.lift, t)
+      return { x: ground.x, y: ground.y - heightPixels(lift), floor: ground.y }
+    }
+    if (part.trail && part.spacing) {
+      const duration = Math.min(45, g.sprites.duration('fx:' + part.trail))
+      const next = Math.max(0, Math.ceil((n - duration) / part.spacing) * part.spacing)
+      for (let j = next; j < n && j < part.flight; j += part.spacing)
+        fx(c, g, point(j), part.trail, n - j)
+    }
+    if (n >= part.flight) continue
+    const at = point(n)
+    const key = 'fx:' + part.image
+    const sprite = tire ? key + ':dir' + ((i + Math.floor(n * (1 + (i % 3)))) & 31) : key
+    if (!g.sprites.size(sprite)) continue
+    const frame = tire ? 0 : Math.floor(n) % g.sprites.size(key)
+    c.save()
+    c.globalAlpha *= 0.4
+    c.beginPath()
+    c.ellipse(Math.round(at.x), Math.round(at.floor), tire ? 4 : 3, 1.5, 0, 0, 2 * Math.PI)
+    c.fillStyle = '#191611'
+    c.fill()
+    c.restore()
+    g.sprites.draw(c, sprite, at.x, at.y, 0, frame)
+  }
+}
+
 function debris(c: Context, g: EffectView, p: Point, n: number, seed: number, count: number) {
   for (let i = 0; i < count; i++) {
     const age = n - (i % 4),
@@ -120,7 +195,7 @@ function sinking(c: Context, g: EffectView, p: Point, u: WitnessedUnit, n: numbe
     dir = ':dir' + direction(u.facing)
   const large = g.rules.units[u.unit]!.hp >= 600
   const span = large ? 49 : 34
-  const age = Math.min(1, n / (large ? 67 : 48))
+  const age = Math.min(1, n / (u.sinkTicks ?? (large ? 67 : 48)))
   const angle = ((u.facing - 1) * Math.PI) / 4
   const sign = u.id % 2 ? 1 : -1
   const at = (offset: number) => ({
@@ -133,7 +208,10 @@ function sinking(c: Context, g: EffectView, p: Point, u: WitnessedUnit, n: numbe
     c.beginPath()
     c.rect(-128, -150, 256, 150 + span * 0.32 * (1 - age) + Math.sin(n * 0.24) * 1.5)
     c.clip()
-    c.translate(0, age * age * (large ? 96 : 75))
+    // Sinking ships descend five leptons per logic tick. Hover transports
+    // can start above the waterline when a squid drags them under.
+    const height = u.sinkTicks ? Math.max(0, u.sinkTicks - 81) * 5 : 0
+    c.translate(0, u.sinkTicks ? ((n * 5 - height) * 30) / 256 : age * age * (large ? 96 : 75))
     c.rotate(sign * (age * age * 0.78 + Math.sin(n * 0.22) * 0.04))
     if (!b.size(key + dir)) {
       const pose = key + ':walk:' + (u.facing % 8)
@@ -196,12 +274,21 @@ export function casualty(c: Context, g: EffectView, f: Hit, pos: Point, n: numbe
   if (u.airborne) {
     // Keep rendering the last observed model, never access a removed actor.
     const duration = crashDelay(g, u)
-    const phase = Math.min(1, n / duration),
+    const phase = duration ? Math.min(1, n / duration) : 1,
       a = ((u.facing - 1) * Math.PI) / 4
-    const vx = endpoint ? endpoint.x - pos.x : Math.cos(a) * 36
-    const vy = endpoint ? endpoint.y - pos.y : Math.sin(a) * 18
-    const lift = style?.lift ?? 55
-    const fall = (t: number) => ({ x: pos.x + vx * t, y: pos.y + vy * t - lift * (1 - t * t) })
+    const start = offsetPixels(pos, u.displacement)
+    const end = endpoint ? offsetPixels(endpoint, u.crash?.endOffset) : undefined
+    const vx = end ? end.x - start.x : Math.cos(a) * 36
+    const vy = end ? end.y - start.y : Math.sin(a) * 18
+    const drift = u.crash?.drift
+    const tail = drift && planeDrift(drift, duration)
+    const fall = (t: number) => {
+      const at = { x: start.x + vx * t, y: start.y + vy * t - fallLift(g, u, duration * t, duration) }
+      if (!tail || !drift) return at
+      // Fit the simulated bend to the clipped endpoint at the map edge.
+      const q = planeDrift(drift, duration * t)
+      return offsetPixels(at, { x: q.x - tail.x * t, y: q.y - tail.y * t })
+    }
     if (u.crash)
       for (let i = 0; i < duration; i += 3) {
         const age = n - i
@@ -216,7 +303,8 @@ export function casualty(c: Context, g: EffectView, f: Hit, pos: Point, n: numbe
       c.save()
       c.translate(p.x, p.y)
       c.rotate((u.id % 2 ? 1 : -1) * phase * 1.4)
-      b.draw(c, 'actor:' + u.unit + ':dir' + direction(u.facing + 2 * phase), 0, 0, u.owner, n)
+      const heading = drift ? planeDrift(drift, n).heading / 8192 : u.facing + 2 * phase
+      b.draw(c, 'actor:' + u.unit + ':dir' + direction(heading), 0, 0, u.owner, n)
       c.restore()
       fx(c, g, p, 'fire01', n)
       fx(c, g, { x: p.x - 4, y: p.y - 12 }, 'smokey', n)
@@ -224,10 +312,17 @@ export function casualty(c: Context, g: EffectView, f: Hit, pos: Point, n: numbe
     }
     n -= duration
   }
-  const variants = style?.explosions ?? []
+  const variants = d.explosions ?? style?.explosions ?? []
+  if (g.rules.strategy?.debris && !wet && !u.airborne) {
+    const blasts = wreckBlasts(d.width, d.height, variants, u.debrisSeed ?? u.id, structure)
+    for (const blast of blasts) fx(c, g, offsetPixels(p, blast), blast.image, n - blast.delay)
+    wreckPieces(c, g, p, u, n)
+    return
+  }
   const count = structure ? Math.min(6, Math.max(1, d.width * d.height)) : 1
   if (wet && !structure) {
-    if (!u.airborne && d.group === 'naval') sinking(c, g, p, u, n)
+    if (!u.airborne && d.group === 'naval' && (u.sinkTicks || !g.rules.strategy?.timing))
+      sinking(c, g, p, u, n)
     fx(c, g, p, 'h2o_exp1', n)
     if (n < 18 && !u.airborne && d.group !== 'naval') {
       c.save()

@@ -11,6 +11,7 @@ interface Voxel {
   ny: number
   nz: number
   color: number
+  unlit?: boolean
 }
 function matrix(
   hva: Buffer | undefined,
@@ -117,7 +118,32 @@ function surface(v: Volume, visit: (k: number, x: number, y: number, z: number) 
 }
 
 type NormalTables = Map<number, Float32Array>
-const cache = new WeakMap<Pick<Media, 'files' | 'bytes'>, NormalTables>()
+type VoxelSource = Pick<Media, 'files' | 'bytes' | 'voxelNormals'>
+const cache = new WeakMap<VoxelSource, NormalTables>()
+
+// The format stores a direction index, not three signed components.
+// Older installations omit the companion table. Never mix a partial
+// or invalid copy with the geometry-based estimates below.
+export function readNormals(data?: Buffer): NormalTables | undefined {
+  if (data?.length !== 361 * 12) return
+  const tables: NormalTables = new Map()
+  let at = 0
+  for (const count of [16, 36, 64, 245]) {
+    const table = new Float32Array(count * 3)
+    for (let i = 0; i < table.length; i += 3, at += 12) {
+      const x = data.readFloatLE(at),
+        y = data.readFloatLE(at + 4),
+        z = data.readFloatLE(at + 8)
+      if (!(Math.abs(Math.hypot(x, y, z) - 1) < 0.001)) return
+      table[i] = x
+      table[i + 1] = y
+      table[i + 2] = z
+    }
+    tables.set(tables.size + 1, table)
+  }
+  return tables
+}
+
 // The normal table ID is per section. An authored normal can occur on a
 // large hull, a single-pixel antenna and multiple turrets. Estimate it
 // from all exposed surfaces in the same media stack, in model space.
@@ -148,9 +174,14 @@ function accumulate(v: Volume, table: Float32Array) {
   })
 }
 
-export function normalTables(source: Pick<Media, 'files' | 'bytes'>) {
+export function normalTables(source: VoxelSource) {
   const existing = cache.get(source)
   if (existing) return existing
+  const supplied = readNormals(source.voxelNormals)
+  if (supplied) {
+    cache.set(source, supplied)
+    return supplied
+  }
   const tables: NormalTables = new Map()
   let remaining = 24000000,
     bytes = 48000000,
@@ -184,10 +215,11 @@ export function normalTables(source: Pick<Media, 'files' | 'bytes'>) {
   return tables
 }
 
-export function voxels(b: Buffer, hva?: Buffer, frame = 0, tables?: NormalTables) {
+export function voxels(b: Buffer, hva?: Buffer, frame = 0, tables?: NormalTables, section?: number) {
   const model: Voxel[] = []
   for (const v of sections(b)) {
     const { at, index, table, sx, sy, sz, cells, codes, stride, level } = v
+    if (section !== undefined && index !== section) continue
     const directions = tables?.get(table)
     const transform = matrix(hva, index, b.readUInt32LE(20), b.readFloatLE(at + 12), frame)
     const min = Array.from({ length: 3 }, (_, i) => b.readFloatLE(at + 64 + i * 4))
@@ -214,12 +246,15 @@ export function voxels(b: Buffer, hva?: Buffer, frame = 0, tables?: NormalTables
       }
       model.push({
         x: transform(vx, vy, vz, 0),
-        y: transform(vx, vy, vz, 1),
+        // HVA's lateral axis points to port. The game and roll
+        // controls use a rightward-positive axis after transformation.
+        y: -transform(vx, vy, vz, 1),
         z: transform(vx, vy, vz, 2),
         nx: transform(a, b, c, 0) - transform(0, 0, 0, 0),
-        ny: transform(a, b, c, 1) - transform(0, 0, 0, 1),
+        ny: transform(0, 0, 0, 1) - transform(a, b, c, 1),
         nz: transform(a, b, c, 2) - transform(0, 0, 0, 2),
         color: cells[k]!,
+        unlit: codes[k]! >= 253,
       })
     })
   }
@@ -245,8 +280,21 @@ export function lightTable(bytes?: Buffer) {
   return bytes.subarray(784, 784 + 32 * 256)
 }
 
-// Rotate both the voxel positions and their normals before projecting the
-// model. A missile's local X axis points from its tail toward the nose.
+// Rotate the original vertices and normals about the longitudinal
+// axis. A positive turn lowers the starboard (positive Y) wing.
+export function banked(model: Voxel[], angle: number) {
+  const c = Math.cos(angle),
+    s = Math.sin(angle)
+  return model.map((v) => ({
+    ...v,
+    y: v.y * c + v.z * s,
+    z: v.z * c - v.y * s,
+    ny: v.ny * c + v.nz * s,
+    nz: v.nz * c - v.ny * s,
+  }))
+}
+
+// A missile's local X axis points from its tail toward the nose.
 export function pitched(model: Voxel[], radians: number) {
   const c = Math.cos(radians),
     s = Math.sin(radians)
@@ -257,6 +305,19 @@ export function pitched(model: Voxel[], radians: number) {
     nx: v.nx * c - v.nz * s,
     nz: v.nx * s + v.nz * c,
   }))
+}
+
+// The light is (-1/2, -sqrt(1/2), 1/2) in camera space. Rotate it
+// back through the 60-degree view tilt. The half-vector uses the
+// vertical reference direction, even when the camera is inclined.
+const side = Math.SQRT1_2 / 2 + Math.sqrt(3) / 4
+const up = 0.25 - Math.sqrt(3 / 8)
+const halfLength = 1 / Math.sqrt(2 + 2 * up)
+export function voxelLight(across: number, toward: number, z: number) {
+  const diffuse = -0.5 * across + side * toward + up * z
+  const h = Math.max(0, Math.min(1, (diffuse + z) * halfLength))
+  const highlight = h / (3 - 2 * h)
+  return Math.min(31, Math.floor(16 * (Math.max(0, diffuse) + highlight)))
 }
 
 export function rasterize(
@@ -296,11 +357,8 @@ export function rasterize(
     }
     const nx = v.nx * cos - v.ny * sin,
       ny = v.nx * sin + v.ny * cos
-    const light = Math.min(
-      253,
-      Math.max(90, Math.round(170 + 70 * (v.nz * 0.91 - nx * 0.52 + ny * 0.22))),
-    )
-    const row = Math.max(0, Math.min(31, Math.round(8 + (light - 192) / 12)))
+    const row = v.unlit ? 16 : voxelLight((nx - ny) * Math.SQRT1_2, (nx + ny) * Math.SQRT1_2, v.nz)
+    const light = vpl ? 0 : Math.min(255, 96 + row * 12)
     const index = vpl ? vpl[(row << 8) + v.color]! : v.color
     for (let y = j; y <= j + 1; y++)
       for (let x = i; x <= i + 1; x++) {

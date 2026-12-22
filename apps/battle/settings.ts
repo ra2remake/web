@@ -23,8 +23,9 @@ const shortcuts = localTable(
       [tr('右键 / Esc'), tr('取消工具或选择')],
       ['Q / W / E / R', tr('切换生产页，预览待放建筑')],
       ['T / Y', tr('海军 / 武器')],
+      [tr('左 Shift / 左 Ctrl'), tr('生产图标左键追加、右键取消 5 / 100 个')],
       [tr('按住 Z'), tr('规划指令，松开后按单位依次执行')],
-      ['X', tr('间谍伪装成敌军步兵')],
+      ['X', tr('分散选中部队')],
       ['D', tr('部署、收起、卸载或设为主要')],
       [tr('Shift + 左键'), tr('增减选择')],
       [tr('Ctrl + Shift + 左键'), tr('移动攻击（同 A）')],
@@ -33,24 +34,23 @@ const shortcuts = localTable(
       [tr('Ctrl + 数字 / 数字'), tr('编队 / 选队')],
       [tr('V / 连按 V'), tr('选择屏内 / 全图同类')],
       ['A / G / S', tr('攻击移动、警戒、停止')],
-      ['I / P', tr('进入、设置集结点')],
+      ['I / P', tr('设置集结点、暂停或继续')],
       ['N / U', tr('采矿、回仓')],
       ['K / L', tr('维修、出售')],
       [tr('方向键 / 中键拖动'), tr('移动视野')],
       [tr('滚轮'), tr('缩放战场')],
-      ['F8', tr('存档与录像')],
       ['Ctrl + S', tr('快速存档')],
       [', / .', tr('录像后退 / 前进一帧')],
-      ['H / J', tr('定位基地、最近交战')],
-      ['C', tr('自动跟随战斗')],
-      ['F / M', tr('切换地形遮罩、音效')],
-      ['B', tr('一号位切换托管')],
+      [tr('H / 空格'), tr('定位基地、最近关键事件')],
+      ['F / M', tr('跟随首个选中单位、切换声音')],
+      ['B', tr('放置信标或删除已选信标')],
+      ['C / Shift+C', tr('欢呼、切换屏蔽欢呼与嘲讽')],
+      ['F5 – F12', tr('播放嘲讽语音')],
       ['O / F1', tr('科技树、指令与本局信息')],
-      [tr('空格'), tr('暂停或继续')],
     ] as const,
 )
 const toggles = ['healthBars', 'classicCursor', 'edgeScroll', 'shroud'] as const
-const sliders = ['scrollSpeed', 'volume', 'music'] as const
+const sliders = ['scrollSpeed', 'messageSize', 'timerSize', 'volume', 'music'] as const
 export const title = (id: string) => titles[id] ?? id
 const problems: Record<string, string> = localTable(() => ({
   DEPENDENCY_ORDER: tr('顺序已拒绝。前置 MOD 必须排在依赖它的 MOD 之前'),

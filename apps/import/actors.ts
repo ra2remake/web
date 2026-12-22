@@ -1,3 +1,4 @@
+import { infantryRate } from '@ra2remake/view/apps/render/animation.js'
 import type { ActorStyle } from '@ra2remake/view/apps/bridge.js'
 import type { Section } from './weapons.js'
 import type { Ini } from './ww.js'
@@ -32,7 +33,12 @@ export function turretArt(
         if (id) variants['gun:' + lower(id)] = variant
     }
   }
+  const charge = yes(rule.ischargeturret) ? Math.min(32, int(rule.turretcount)) : 0
+  let chargeFrames = 1
+  while (chargeFrames < charge && bank.vehicle(key + ':turret' + chargeFrames, [turret + chargeFrames]))
+    chargeFrames++
   style.turret = {
+    ...(chargeFrames > 1 ? { chargeFrames } : {}),
     x: int(rule.turretanimx),
     y: int(rule.turretanimy),
     offset: int(data.turretoffset),
@@ -55,7 +61,21 @@ export function vehicleArt(
   style: ActorStyle,
   art: Ini,
 ) {
-  if (!bank.vehicle(key, [name], 0, 0, !yes(data.noshadow) || lower(rule.movementzone) === 'fly')) {
+  const fixedWing = /^\{4a582746/i.test(rule.locomotor ?? '')
+  const bankAngle = fixedWing ? int(rule.rollangle, 30) : 0
+  const shadowIndex = data.shadowindex === undefined ? undefined : int(data.shadowindex, -1)
+  if (
+    !bank.vehicle(
+      key,
+      [name],
+      0,
+      0,
+      !yes(data.noshadow) || lower(rule.movementzone) === 'fly',
+      0,
+      bankAngle,
+      shadowIndex,
+    )
+  ) {
     bank.warn(key, 'missing model ' + name)
     return
   }
@@ -74,7 +94,17 @@ export function vehicleArt(
     const count = file ? (bank.get(file)?.length ?? 0) : 0
     const n = yes(cfg.shadow) ? Math.floor(count / 2) : count
     if (file && n) {
-      animate(bank, key + ':deploy', file, range(n), 'unit', timed(0.6, n, 1), yes(cfg.shadow) ? n : 0)
+      const rate = int(cfg.rate, 0)
+      const hold = rate > 0 ? Math.max(1, Math.floor(900 / rate)) : 0
+      animate(
+        bank,
+        key + ':deploy',
+        file,
+        range(n),
+        'unit',
+        timed(hold ? 1 / hold : 0.6, n, 1),
+        yes(cfg.shadow) ? n : 0,
+      )
       if (cfg.startsound) style.sounds.deploysound ??= lower(cfg.startsound)
     }
   }
@@ -91,7 +121,7 @@ export function mobileArt(
   seq?: Section,
 ) {
   const total = bank.get(file)!.length
-  const naval = (style.naval = yes(rule.naval))
+  style.naval = yes(rule.naval)
   const mobile = !!seq
   const stride = Math.min(64, Math.max(1, int(data.facings, 8)))
   const walk = int(data.walkframes),
@@ -116,24 +146,25 @@ export function mobileArt(
       ?.data.filter((x) => x === 12).length ?? 0) >= 8
   )
     style.embeddedShadow = true
-  style.prone = mobile && !yes(rule.fearless) && !!poses.fireprone && poses.prone !== poses.ready
-  style.walkRate = mobile ? 1 / 2.66 : 1 / Math.max(1, int(rule.walkrate, 2))
-  const mobileRate = (rate: number) => Math.max(1, Math.round(rate * 30 * 0.6)) / 30
-  style.idleRate = mobileRate(naval ? 1 / Math.max(1, int(rule.idlerate, 4)) : 0.5)
+  style.prone =
+    mobile &&
+    data.crawls !== 'no' &&
+    !yes(rule.fearless) &&
+    !yes(rule.fraidycat) &&
+    !!poses.down &&
+    !!poses.prone
+  style.walkRate = mobile ? infantryRate('walk') : 1 / Math.max(1, int(rule.walkrate, 1))
+  const idle = int(rule.idlerate, 0)
+  style.idleRate = idle > 0 ? 1 / idle : 0
   for (const [pose, value] of Object.entries(poses)) {
     if (!/^[a-z][a-z0-9]*$/.test(pose) || pose.endsWith('sounds')) continue
     const [base, len, step] = names(value)
     const size = int(len),
       mult = int(step)
     if (size <= 0 || size > 512) continue
-    const rate =
-      pose === 'paradrop'
-        ? 2
-        : pose === 'deploy' || pose === 'undeploy'
-          ? 1
-          : pose === 'walk'
-            ? style.walkRate
-            : 0.5
+    // UnitClass uses a separate motion counter and a two-tick fire
+    // strip (0x73C64B). Infantry have a timer per sequence.
+    const rate = mobile ? infantryRate(pose) : pose === 'walk' ? style.walkRate : 0.5
     for (let n = 0; n < 8; n++) {
       // Direction 0 in the simulation points NE. SHP direction 0 points N,
       // with positive indices going counterclockwise.
@@ -147,7 +178,7 @@ export function mobileArt(
         file,
         frames,
         'unit',
-        timed(mobileRate(rate), frames.length),
+        { ...timed(rate, frames.length), ...(!mobile && pose === 'fireup' ? { reverse: true } : {}) },
         shadow ? count : 0,
       )
     }
@@ -189,6 +220,7 @@ export function buildingArt(
   bunker: boolean,
   buildTicks: number,
   preview = false,
+  registered?: ReadonlySet<string>,
 ) {
   const palette = yes(data.terrainpalette) ? 'iso' : 'unit'
   const total = bank.get(file)!.length
@@ -207,21 +239,57 @@ export function buildingArt(
     bank.part(key + ':shadow', file, half, 'shadow')
     if (half >= 2) bank.part(key + ':damaged:shadow', file, half + 1, 'shadow')
   }
+  // BuildingClass::GetImageFrame (0x43F02A). Occupied facades are
+  // full replacement images with their own shadows. The fourth image
+  // on a civilian sheet can be the rubble rather than a damaged post.
+  // The rubble overlay always uses the theatre palette, including
+  // on civilian sheets whose intact and damaged faces use UNIT.
+  if (half >= 4 && yes(rule.leaverubble)) bank.part(key + ':rubble', file, 3, 'iso')
+  if (yes(rule.canbeoccupied) && half >= 3) {
+    const occupied = (suffix: string, n: number) => {
+      bank.part(key + suffix, file, n, palette)
+      if (!yes(data.noshadow)) bank.part(key + suffix + ':shadow', file, n + half, 'shadow')
+    }
+    occupied(':occupied', 2)
+    if (half >= 4 && Number(rule.techlevel) > 0) occupied(':occupied:damaged', 3)
+  }
   if (data.bibshape) bank.part(key + ':base', bank.find(lower(data.bibshape)), 0, palette)
   for (const suffix of ['', 'damaged']) {
     const state = suffix ? ':damaged' : ''
     for (const [component, label] of Object.entries(components)) {
       const id = lower(data[component + suffix])
       if (!id) continue
+      // An explicit but unregistered damaged animation takes the layer
+      // away. A missing Damaged key keeps the ordinary animation instead.
+      if (
+        registered?.size &&
+        /^(idle|active|super|special|production)anim/.test(component) &&
+        !registered.has(id)
+      ) {
+        if (suffix) (style.hiddenDamaged ??= []).push(label)
+        continue
+      }
       const cfg = art.get(id) ?? {}
-      const sprite = bank.find(lower(cfg.image || id))
+      // Demand-loaded NewTheater animations try the theater and generic
+      // letters only. CAPOFGL_A has a timer but no matching CT/CG sheet.
+      const sprite = bank.find(
+        lower(cfg.image || id),
+        true,
+        false,
+        yes(cfg.newtheater) && yes(cfg.demandload),
+      )
       const sheet = bank.get(sprite)
       if (!sheet) continue
-      const count = sheet.length % 2 ? sheet.length : Math.max(1, sheet.length / 2)
+      // An even frame count does not imply a shadow plane. Several
+      // civilian flags use every frame. Door cutouts are paired states.
+      const paired = yes(cfg.shadow) || ['apron', 'roof', 'open', 'roofopen'].includes(label)
+      const count = paired && sheet.length % 2 === 0 ? Math.max(1, sheet.length / 2) : sheet.length
       const { frames, timing } = strip(cfg, count, true)
       const layer = key + ':' + label + state
-      if (yes(data[component + 'powered']) || yes(data[component + 'poweredspecial']))
-        timing.powered = true
+      // A disabled service and an animation with its timer stopped are
+      // separate states. GAAIRC keeps all three layers in a blackout.
+      if (yes(rule.powered) && yes(data[component + 'powered'] ?? 'yes')) timing.powered = true
+      if (yes(data[component + 'poweredlight'])) timing.poweredLight = true
       if (yes(data[component + 'garrisoned'])) timing.garrisoned = true
       timing.sort = int(data[component + 'ysort'])
       animate(

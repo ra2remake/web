@@ -120,6 +120,15 @@ header select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#fps {
+  flex: none;
+  width: 7ch;
+  font-size: 12px;
+  color: #c2d6e6;
+  text-align: center;
+  white-space: nowrap;
+}
+#fps,
 #clock,
 #credits,
 #power,
@@ -177,6 +186,57 @@ canvas {
   height: 100%;
   touch-action: none;
 }
+#squads {
+  position: absolute;
+  bottom: 76px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: calc(100% - 120px);
+  overflow: auto;
+}
+#squads button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #09161de0;
+  border: 1px solid #57758a;
+  color: #e3edf5;
+  padding: 3px 7px;
+  min-height: 24px;
+  white-space: nowrap;
+  max-width: 160px;
+  font-size: 12px;
+}
+#squads button.active {
+  border-color: #ffd573;
+  color: #ffe296;
+}
+#squads b {
+  color: #ffdc83;
+  font:
+    bold 14px Consolas,
+    monospace;
+}
+#squads span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#beaconForm {
+  position: absolute;
+  bottom: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  z-index: 7;
+  padding: 6px;
+  background: #0c1923ee;
+  border: 1px solid #83a3b5;
+}
+#beaconText {
+  width: 260px;
+}
 #notifications {
   max-width: min(72%, 620px);
   overflow-wrap: anywhere;
@@ -186,7 +246,7 @@ canvas {
   top: 12px;
   line-height: 1.85;
   color: #fff3b5;
-  font-size: 14px;
+  font-size: 17.5px;
   font-weight: bold;
   text-shadow:
     1px 1px 1px #000,
@@ -529,13 +589,26 @@ aside {
   width: 100%;
   flex: none;
 }
-.product .product-art:has(> .veil:only-child) {
+.product .product-art:empty {
   aspect-ratio: 60 / 37;
 }
 .product .veil {
   position: absolute;
+  z-index: 1;
+  background: conic-gradient(transparent var(--sweep), #000a 0);
   inset: 0;
   pointer-events: none;
+}
+.product.blocked:disabled {
+  opacity: 1;
+  filter: none;
+  cursor: not-allowed;
+}
+.product.blocked .veil {
+  background: #000b;
+}
+.product[data-ability] .veil {
+  background: conic-gradient(transparent var(--sweep), #0006 0);
 }
 .product .price {
   position: absolute;
@@ -707,6 +780,16 @@ dialog::backdrop {
   font-size: 13px;
   color: #bfd2e2;
 }
+@media (max-width: 1000px) {
+  header {
+    gap: 3px;
+  }
+  header button,
+  header select {
+    min-width: 42px;
+    padding-inline: 5px;
+  }
+}
 @media (max-width: 920px) {
   :root {
     --side: 192px;
@@ -745,7 +828,6 @@ dialog::backdrop {
     flex-basis: 85px;
     width: 85px;
   }
-  #fog,
   #help,
   #follow {
     display: none;
@@ -1009,7 +1091,7 @@ body {
 }
 #superClocks {
   position: absolute;
-  top: 12px;
+  bottom: 12px;
   right: 12px;
   display: flex;
   flex-flow: column-reverse wrap-reverse;
@@ -1017,7 +1099,7 @@ body {
   gap: 3px 6px;
   pointer-events: none;
   font:
-    bold 12px/1.5 'Microsoft YaHei',
+    bold 13.5px/1.5 'Microsoft YaHei',
     sans-serif;
   font-variant-numeric: tabular-nums;
   text-shadow: 1px 1px 1px #000;

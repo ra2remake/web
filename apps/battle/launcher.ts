@@ -3,7 +3,7 @@ import type { BotModule } from '@ra2remake/game/apps/controllers.js'
 import { mapEnabled } from '@ra2remake/game/apps/maps.js'
 import { bindImports } from './imports.js'
 import { SpriteLayer } from './sprite-layer.js'
-import { FrameClock } from '@ra2remake/view/apps/render/pacing.js'
+import { FrameClock, FrameCounter } from '@ra2remake/view/apps/render/pacing.js'
 import { mapTitle } from './captions.js'
 import { bindMarkup } from '../web/markup.js'
 import { tr, setLanguage, language, isLanguage } from '@ra2remake/view/mods/language.js'
@@ -20,8 +20,18 @@ import { available, readProfile } from './profile.js'
 import type { Profile } from './profile.js'
 import { Media } from './media.js'
 import { Soundtrack } from './audio.js'
-import { Mixer, preview, stopPreview, unlockAudio } from './mixer.js'
-import { Client, button, playbackRate, clock, element, countryName, select, say } from './client.js'
+import { Mixer, menuClick, preview, stopPreview, unlockAudio } from './mixer.js'
+import {
+  Client,
+  button,
+  playbackRate,
+  clock,
+  element,
+  countryName,
+  select,
+  say,
+  typeMessages,
+} from './client.js'
 import type { Entry } from './client.js'
 import { OnlinePanel } from './online.js'
 import type { OnlineLobby } from '@ra2remake/view/apps/online.js'
@@ -52,13 +62,15 @@ let active:
       scene: Scene
       mixer: Mixer
       launch: Launch
+      fps: FrameCounter
       tick: number
       playback: ReturnType<typeof bindPlayback>
     }
   | undefined
 const timeline = new FrameClock(() => performance.now())
 let previous = performance.now(),
-  reported = false
+  reported = false,
+  aftermath = 0
 
 async function fetchLocal(path: string) {
   const response = await fetch(path)
@@ -121,7 +133,8 @@ async function start(
         })
     }
     const get = async (key: string) => {
-      const response = await fetchLocal('/battle/' + key + '?' + params)
+      const gallery = review !== undefined && key === 'art' ? 'gallery=1&' : ''
+      const response = await fetchLocal('/battle/' + key + '?' + gallery + params)
       loaded()
       return response
     }
@@ -136,7 +149,13 @@ async function start(
     const result = buildWorld(recipe, entry, battleSettings(params), { list: catalog, plan })
     if (review !== undefined) colors = [...teamColors]
     const lighting = review === undefined ? result.landscape.lighting : undefined
-    const types = matchBots(media.catalog.bots ?? [], plan.enabled, file?.bots, entry.controllers)
+    const types = matchBots(
+      media.catalog.bots ?? [],
+      plan.enabled,
+      file?.bots,
+      entry.controllers,
+      entry.lobby?.disableBots,
+    )
     let bots
     if (!network && file?.kind !== 'replay') {
       const modules = new Map<string, BotModule>()
@@ -183,6 +202,7 @@ async function start(
     button('menu').title = network ? tr('离开房间') : tr('返回主菜单，暂停当前对局')
     button('again').textContent = network ? tr('返回房间列表') : tr('新遭遇战')
     stopPreview()
+    game.shroud = game.savedShroud ?? profile.options.shroud
     applyOptions(game)
     const speed = params.get('initialSpeed')
     if (speed && /^[1-5]$/.test(speed)) select('speed').value = speed
@@ -222,7 +242,19 @@ async function start(
       () => report(game),
     )
     const launch = describe(entry, plan.enabled, params, colors)
-    active = { game, panel, scene, controls, media, mixer, launch, playback, tick: game.time }
+    element('fps').textContent = '— FPS'
+    active = {
+      game,
+      panel,
+      scene,
+      controls,
+      media,
+      mixer,
+      launch,
+      playback,
+      fps: new FrameCounter(),
+      tick: game.time,
+    }
     const refreshView = () => {
       mixer.reset()
       if (game.focus) scene.land.focus(game.home)
@@ -256,19 +288,20 @@ async function start(
       panel.sync()
     }
     reported = false
+    aftermath = 0
     timeline.reset()
     progress.value = 5
     load.hidden = true
     if (file)
       say(
         tr(
-          '{0} · 空格继续{1}',
+          '{0} · P 继续{1}',
           game.match.replay ? tr('录像已载入') : tr('进度已恢复'),
           game.match.presentationChanged ? tr(' · 表现资源有变化') : '',
         ),
       )
     else if (game.online) say(tr('联机对战 · 按回车键进行全场聊天'))
-    else if (game.auto) say(tr('已启用电脑托管 · B 切换手动'))
+    else if (game.auto) say(tr('观战模式 · 可切换全图与玩家视野'))
     else say(tr('基地车已选中 · 按 D 展开基地'))
     panel.sync()
     scene.draw()
@@ -346,7 +379,6 @@ export function frame(at: number) {
     !document.querySelector('dialog[open]')
   ) {
     const { game, panel, scene, controls } = active
-    controls.scroll(elapsed)
     const tick = game.online ? active.tick : game.time
     if (!game.online && !game.paused && !game.match.ended && !document.hidden) {
       const rate = playbackRate(game.rules.tickRate, Number(select('speed').value))
@@ -368,23 +400,34 @@ export function frame(at: number) {
       game.selected.size !== 0
     )
       panel.sync()
+    typeMessages(at, game.sound)
     active.tick = game.time
     active.playback?.sync()
     const fraction = game.online
       ? Math.max(0, Math.min(1, ((at - game.lastFrame) * game.online.start.rate) / 1000))
       : timeline.fraction
-    scene.draw(game.match.ended || game.paused ? 1 : fraction)
+    controls.scroll(elapsed, game.match.ended || game.paused ? 1 : fraction)
+    panel.animate(at, fraction)
+    // The last simulation tick is immutable. Give its wrecks and corpses
+    // time to animate before the modal report covers the battlefield.
+    const ending =
+      game.match.ended &&
+      game.notices.some(({ signal, tick }) => signal.type === 'unit:destroyed' && tick === game.time)
+    aftermath = ending ? Math.min(40, aftermath + (elapsed * game.rules.tickRate) / 1000) : 0
+    scene.draw(game.match.ended || game.paused ? 1 : fraction, true, aftermath)
+    const fps = active.fps.rendered(at)
+    if (fps !== undefined) element('fps').textContent = fps + ' FPS'
     controls.cursor()
     if (game.match.ended && game.match.replay && !game.paused) {
       game.paused = true
       panel.sync()
     }
-    if (game.match.ended && !game.match.replay && !reported) {
+    if (game.match.ended && !game.match.replay && !reported && (!ending || aftermath >= 40)) {
       reported = true
       report(game)
       if (!game.online) void archive.write('replay', 'auto')
     }
-  }
+  } else active?.fps.reset()
   requestAnimationFrame(frame)
 }
 
@@ -404,7 +447,8 @@ window.addEventListener('unhandledrejection', (e) => failure(e.reason))
 function applyOptions(game: Client) {
   const options = profile.options
   select('speed').value = String(options.gameSpeed)
-  game.shroud = options.shroud
+  element('notifications').style.fontSize = (14 * options.messageSize) / 100 + 'px'
+  element('superClocks').style.fontSize = (18 * options.timerSize) / 100 + 'px'
   game.classicCursor = options.classicCursor
   game.healthBars = options.healthBars
   game.edgeScroll = options.edgeScroll
@@ -467,6 +511,19 @@ export async function boot() {
   const data = (await (await fetchLocal('/battle/manifest')).json()) as BattleCatalog
   const saved = readProfile(data)
   profile = saved.profile
+  const click = (event: Event) => {
+    const item = event.target instanceof Element && event.target.closest('button')
+    if (
+      !item ||
+      !menu ||
+      (document.body.dataset.page === 'battle' && item.closest('header,main,#transport'))
+    )
+      return
+    if ((event.type === 'pointerdown') !== item.matches(':disabled')) return
+    void menuClick(menu, profile.options.volume, item.matches(':disabled,[aria-disabled=true]'))
+  }
+  document.addEventListener('click', click, true)
+  document.addEventListener('pointerdown', click, true)
   const requested = query.get('lang')
   if (isLanguage(requested)) profile.options.language = requested
   setLanguage(profile.options.language)

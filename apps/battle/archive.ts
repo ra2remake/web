@@ -126,7 +126,7 @@ export class LibraryPanel {
         if (e.altKey || e.metaKey || document.querySelector('dialog[open]') || !element('loading').hidden)
           return
         if (
-          e.key === 'F8' ||
+          (e.key === 'F8' && document.body.dataset.page !== 'battle') ||
           (e.ctrlKey && e.key.toLowerCase() === 's' && document.body.dataset.page === 'battle')
         ) {
           e.preventDefault()

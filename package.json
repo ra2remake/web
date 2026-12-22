@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    ".": "./scripts/library.mjs",
     "./*": "./dist/*"
   },
   "files": [

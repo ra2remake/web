@@ -1,6 +1,18 @@
 * {
   box-sizing: border-box;
 }
+.seatRules {
+  width: 100%;
+  table-layout: fixed;
+}
+.seatRules th:nth-child(2) {
+  width: 36%;
+}
+.seatRules input,
+.seatRules select {
+  width: 100%;
+  min-width: 0;
+}
 :root {
   color-scheme: dark;
   --bg: #0d151c;
@@ -111,6 +123,11 @@ button {
   cursor: pointer;
   white-space: nowrap;
   font-size: 13px;
+}
+button:enabled:active {
+  translate: 0 1px;
+  filter: brightness(1.3);
+  box-shadow: inset 0 2px 5px #040c1eaa;
 }
 button:hover:enabled {
   border-color: var(--mint);

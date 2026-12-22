@@ -12,7 +12,7 @@ import type { Setup } from './lobby.js'
 export function matchNotes(
   game: Client,
   scene: Scene,
-  { params, seed, auto }: Pick<Setup, 'params' | 'seed' | 'auto'>,
+  { params, seed }: Pick<Setup, 'params' | 'seed' | 'auto'>,
   types: readonly BotType[],
 ) {
   const { match, entry } = game,
@@ -54,20 +54,14 @@ export function matchNotes(
     ].join(' · '),
     ...match.players.map((id, i) => {
       const country = config.countries[id]!
+      const automated = match.replay ? match.strategies[i] !== 'manual' : match.automated(id)
       return [
-        tr(
-          '{0} 号 {1}',
-          id,
-          game.online?.start.room.seats[i]?.user ??
-            controller(game.online ? match.automated(id) : i !== 0 || auto),
-        ),
+        tr('{0} 号 {1}', id, game.online?.start.room.seats[i]?.user ?? controller(automated)),
         countryName(country),
         tr('位置 {0}', Number(slots[i] ?? i) + 1),
         config.teams[id] ? tr('{0} 队', config.teams[id]) : tr('独立'),
         game.colors[id],
-        ...((game.online ? match.automated(id) : i !== 0 || auto)
-          ? [tr('策略 {0}', strategyName(match.strategies[i]!))]
-          : []),
+        ...(automated ? [tr('策略 {0}', strategyName(match.strategies[i]!))] : []),
       ].join(' · ')
     }),
     'MOD ' + game.data.packs.map((p) => p.id + '@' + p.version).join(' → '),
@@ -80,7 +74,7 @@ export function matchNotes(
         ? game.online.start.room.name
         : match.replay
           ? tr('录像回放')
-          : tr('一号位当前为 {0}', controller(match.automated(1))),
+          : tr('{0} 号 {1}', game.player, controller(match.automated(game.player))),
       tr('地形遮罩 {0}', on(game.shroud)),
     ].join(' · '),
     [

@@ -13,7 +13,14 @@ export function available(data: BattleCatalog, profile: Profile) {
   return resolve(data, profile, catalog)
 }
 export function readProfile(data: BattleCatalog) {
-  return decodeProfile(data, catalog, () => localStorage.getItem(key))
+  const saved = decodeProfile(data, catalog, () => localStorage.getItem(key))
+  if (saved.warning)
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* storage may be disabled */
+    }
+  return saved
 }
 export function saveProfile(profile: Profile) {
   try {

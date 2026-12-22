@@ -4,7 +4,7 @@ import type { Media } from './media.js'
 import type { Land } from './land.js'
 import type { Client } from './client.js'
 
-type Bus = 'eva' | 'unit' | 'world' | 'ambient' | 'ui'
+type Bus = 'broadcast' | 'eva' | 'unit' | 'world' | 'ambient' | 'ui'
 export interface Cue {
   bus?: Bus
   at?: Point
@@ -29,6 +29,16 @@ interface Playback {
 interface Spatial {
   gain: number
   pan: number
+}
+
+// The visible rectangle, including its corners, is fully audible.
+// Fade sources only beyond it. Web Audio uses equal-power panning.
+export function viewportSound(p: Point, width: number, height: number): Spatial | undefined {
+  const x = (p.x / Math.max(width, 1)) * 2 - 1,
+    y = (p.y / Math.max(height, 1)) * 2 - 1
+  const beyond = Math.max(0, (Math.abs(x) - 1) / 0.65, (Math.abs(y) - 1) / 0.8)
+  if (beyond >= 1) return
+  return { gain: 1 - beyond, pan: Math.max(-1, Math.min(1, x)) }
 }
 
 // The mixer clock and variant choices never enter orders, snapshots or RNG streams.
@@ -64,6 +74,21 @@ function buffer(ctx: BaseAudioContext, url: string) {
   clips.set(url, task)
   if (clips.size > 112) clips.delete(clips.keys().next().value!)
   return task
+}
+// A UI click must never cancel the music, gallery preview or a voice line.
+export async function menuClick(media: Media, volume: number, disabled: boolean) {
+  if (!volume || document.hidden) return
+  try {
+    const ctx = output(),
+      src = ctx.createBufferSource(),
+      gain = ctx.createGain()
+    src.buffer = await buffer(ctx, media.url('audio', disabled ? 'menuscold' : 'menuclick'))
+    gain.gain.value = volume / 320
+    src.connect(gain).connect(ctx.destination)
+    src.start()
+  } catch {
+    /* Audio packs are optional. */
+  }
 }
 let sample: AudioBufferSourceNode | undefined
 let previewId = 0
@@ -153,7 +178,14 @@ export class Announcements {
   }
 }
 
-const level: Record<Bus, number> = { eva: 0.62, unit: 0.58, world: 0.32, ambient: 0.18, ui: 0.29 }
+const level: Record<Bus, number> = {
+  broadcast: 0.52,
+  eva: 0.62,
+  unit: 0.58,
+  world: 0.32,
+  ambient: 0.18,
+  ui: 0.29,
+}
 export interface AudioOutput {
   now?: () => number
   context: () => BaseAudioContext
@@ -186,11 +218,7 @@ export class Mixer {
     if (!at) return { gain: 1, pan: 0 }
     const { width, height } = this.land
     const p = this.land.screen(this.land.iso(at))
-    const x = (p.x / Math.max(width, 1)) * 2 - 1,
-      y = (p.y / Math.max(height, 1)) * 2 - 1
-    const dist = Math.hypot(x, y)
-    if (Math.abs(x) > 1.65 || Math.abs(y) > 1.8) return
-    return { gain: Math.max(0.06, 1 - 0.47 * dist), pan: Math.max(-0.92, Math.min(0.92, x * 0.74)) }
+    return viewportSound(p, width, height)
   }
   private remove(item: Playback) {
     this.active.delete(item)
@@ -251,6 +279,12 @@ export class Mixer {
       }
       gain.gain.value =
         this.gain(item.bus, group, space) * (1 - (Math.random() * (group?.variation ?? 0)) / 100)
+      if (item.bus === 'broadcast') {
+        // Upmix mono announcements equally to both channels. They have
+        // no world position, even if their producer is on screen.
+        gain.channelCount = 2
+        gain.channelCountMode = 'explicit'
+      }
       src.connect(gain)
       if (ctx.createStereoPanner && (item.bus === 'world' || item.bus === 'ambient')) {
         const pan = (item.pan = ctx.createStereoPanner())
@@ -299,7 +333,7 @@ export class Mixer {
     }
     const channel = bus === 'ambient' ? 'ambient' : bus + ':' + name
     if (now < (this.until.get(channel) ?? 0)) return
-    const space = this.spatial(options.at)
+    const space = this.spatial(bus === 'broadcast' ? undefined : options.at)
     if (!space) return
     const group = this.game.sprites.sounds?.groups[name]
     if (
@@ -316,7 +350,7 @@ export class Mixer {
       if (group?.interrupt) this.stop(same[0]!)
       else return
     }
-    if (this.active.size >= 16 && bus !== 'unit') return
+    if (this.active.size >= 16 && bus !== 'unit' && bus !== 'broadcast' && bus !== 'ui') return
     const clip = group ? chooseSample(group, this.last.get(name)) : name
     if (!clip) return
     this.last.set(name, clip)
@@ -351,11 +385,11 @@ export class Mixer {
         const tail = item.node && group.decay ? chooseSample(group, undefined, 'decay') : undefined
         if (tail && space && !this.game.paused && !this.game.match.ended)
           void this.start({ name, bus: 'world' }, tail, space, group)
-      } else if (item.gain && item.pan) {
+      } else if (item.gain) {
         item.space = space
         const time = item.gain.context.currentTime
         item.gain.gain.setTargetAtTime(this.gain(item.bus, groups[name], space), time, 0.08)
-        item.pan.pan.setTargetAtTime(space.pan, time, 0.08)
+        item.pan?.pan.setTargetAtTime(space.pan, time, 0.08)
       }
     }
     if (this.game.paused || this.game.match.ended) return

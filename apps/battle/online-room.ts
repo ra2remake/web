@@ -12,8 +12,9 @@ import { caption, tr } from '@ra2remake/view/mods/language.js'
 import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
 import type { OnlineLobby } from '@ra2remake/view/apps/online.js'
 import { colors } from './textures.js'
-import { colorNames, type Lobby } from './lobby.js'
-import { button, element, input, select, countryName } from './client.js'
+import { lockedSeat, seatLimit, teamLimit } from '@ra2remake/engine/apps/lobby.js'
+import { countryChoices, colorNames, type Lobby } from './lobby.js'
+import { button, element, input, select } from './client.js'
 
 function field(
   name: string,
@@ -74,7 +75,7 @@ export class RoomPanel {
       seed,
       colors,
       seat: 1,
-      slots: Array(entry.players).fill('open'),
+      slots: Array(seatLimit(entry)).fill('open'),
       settings: { [mechanics.id]: launch.options },
       policies,
     }
@@ -162,6 +163,7 @@ export class RoomPanel {
       this.data.bots ?? [],
       room.launch.enabled,
       session.maps.get(room.launch.map.hash)?.controllers,
+      session.maps.get(room.launch.map.hash)?.lobby?.disableBots,
     )
     const labels = new Map(
       room.bots.map((id) => [id, caption(bots.find((b) => b.id === id)?.label ?? id, id)]),
@@ -186,20 +188,27 @@ export class RoomPanel {
     element('phaseHint').textContent = confirming
       ? tr('请核对规则 · 已确认 {0}/{1}', people.filter((s) => s.confirmed).length, people.length)
       : tr('已准备 {0}/{1}', people.filter((s) => s.ready).length, people.length) +
-        (room.seats.filter((s) => s.user || s.bot).length < 2 ? ' · ' + tr('至少需要两个参战席位') : '')
+        (room.seats.filter((s) => s.user || s.bot).length < this.session.minimumPlayers
+          ? ' · ' + tr('至少需要 {0} 个参战席位', this.session.minimumPlayers)
+          : '')
     element('netRoom').classList.toggle('confirming', confirming)
   }
   private seat(s: RoomSeat, room: Room, bots: Map<string, string>, manage: boolean, editable: boolean) {
     const row = document.createElement('div')
     const { session } = this
+    const send = session.connection.send.bind(session.connection)
+    const lock = lockedSeat(session.maps.get(room.launch.map.hash)?.lobby?.seats?.[s.player - 1])
     const mine = s.user === session.user
     const vacant = !s.user && !s.bot && !s.closed
     row.className = 'netSeat' + (mine ? ' mine' : '')
     row.style.borderLeftColor = s.color
-    const index = document.createElement('b')
+    const index = document.createElement(vacant && editable ? 'button' : 'b')
+    if (vacant && editable) {
+      index.title = tr('换到此席')
+      index.onclick = () => send({ type: 'seat', seat: s.player })
+    }
     index.textContent = String(s.player)
     index.style.color = s.color
-    const send = session.connection.send.bind(session.connection)
     const controller: [string, string][] = []
     if (s.user) controller.push(['user', s.user + (s.user === room.host ? ' ★' : '')])
     else controller.push(['open', tr('开放玩家')])
@@ -218,17 +227,17 @@ export class RoomPanel {
     const country = field(
       'country',
       tr('国家'),
-      Object.keys(this.lobby.countries).map((id) => [id, countryName(id)]),
+      countryChoices(this.lobby.countries),
       s.country,
-      edit,
+      edit && lock.country === undefined,
       (country) => session.customize(s.player, { country }),
     )
     const color = field(
       'color',
       tr('颜色'),
-      colors.slice(1).map((v, i) => [v, colorNames[i + 1]!]),
+      [...colors.slice(1).map((v, i): [string, string] => [v, colorNames[i + 1]!]), ['?', tr('随机')]],
       s.color,
-      edit,
+      edit && lock.color === undefined,
       (color) => session.customize(s.player, { color }),
     )
     color.style.borderLeftColor = s.color
@@ -236,18 +245,27 @@ export class RoomPanel {
     const team = field(
       'team',
       tr('队伍'),
-      Array.from({ length: 17 }, (_, i) => [String(i), i ? tr('{0} 队', i) : tr('无')]),
+      [
+        ['-1', tr('随机')],
+        ...Array.from({ length: teamLimit + 1 }, (_, i): [string, string] => [
+          String(i),
+          i ? tr('{0} 队', i) : tr('无'),
+        ]),
+      ],
       String(s.team),
-      edit,
+      edit && lock.team === undefined,
       (n) => session.customize(s.player, { team: Number(n) }),
     )
     const count = session.maps.get(room.launch.map.hash)?.players ?? room.seats.length
     const pos = field(
       'slot',
       tr('位置'),
-      Array.from({ length: count }, (_, i) => [String(i), String(i + 1)]),
+      [
+        ['-1', tr('随机')],
+        ...Array.from({ length: count }, (_, i): [string, string] => [String(i), String(i + 1)]),
+      ],
       String(s.position),
-      edit,
+      edit && lock.position === undefined,
       (n) => session.customize(s.player, { position: Number(n) }),
     )
     row.append(country, color, team, pos)

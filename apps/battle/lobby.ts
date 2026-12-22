@@ -1,3 +1,5 @@
+import { resolveSeats, seatLimit, teamLimit } from '@ra2remake/engine/apps/lobby.js'
+import { rememberGame, previousGame } from './skirmish.js'
 import type { Room } from '@ra2remake/client/index.js'
 import { networkMap } from '@ra2remake/view/apps/online.js'
 import { mapEnabled, sources } from '@ra2remake/game/apps/maps.js'
@@ -20,6 +22,16 @@ import type { Plan, Catalog } from '@ra2remake/game/apps/mods.js'
 import { expansion, roster, extended } from '@ra2remake/game/mods/editions.js'
 import { modError, differences, title } from './settings.js'
 
+export function countryChoices(countries: Record<string, string>): [string, string][] {
+  const list = Object.keys(countries)
+  const result: [string, string][] = [['?', tr('随机国家')]]
+  for (const faction of ['allies', 'soviet'])
+    if (list.some((id) => countries[id] === faction))
+      result.push(['?' + faction, faction === 'allies' ? tr('随机盟军') : tr('随机苏军')])
+  if (list.includes('yuricountry')) result.push(['yuricountry', countryName('yuricountry')])
+  for (const id of list) if (id !== 'yuricountry') result.push([id, countryName(id)])
+  return result
+}
 const mapPacks = sources.filter((s) => s.optional).map((s) => s.owner)
 export const colorNames = localTable(() => [
   tr('中立'),
@@ -91,10 +103,12 @@ export class Lobby {
     initial: URLSearchParams,
     launch: (setup: Setup) => void,
   ) {
+    initial = previousGame(initial, maps, data, profile)
+    if (initial.has('defeatMode')) select('defeatMode').value = initial.get('defeatMode')!
     this.initialAuto = initial.has('auto')
-    this.maps = maps.slice().sort((a, b) => a.players - b.players)
+    this.maps = maps.slice().sort((a, b) => seatLimit(a) - seatLimit(b))
     const capacity = select('mapPlayers')
-    for (const n of new Set(this.maps.map((m) => m.players)))
+    for (const n of new Set(this.maps.map(seatLimit)))
       capacity.add(new Option(tr('{0} 人', n), String(n)))
     const mode = select('mode'),
       source = select('mapMod')
@@ -188,17 +202,16 @@ export class Lobby {
     if (initial.has('short')) input('short').checked = initial.get('short') !== '0'
     if (initial.has('super')) input('super').checked = initial.get('super') !== '0'
     input('crates').checked = input('crates').disabled || initial.get('crates') === '1'
+    const savedBots = initial.get('bots')?.split(',')
     const selected = this.lookup.get(this.list.value)
     if (selected) {
       const sides = initial.get('sides')?.split(',')
       const count = select('players')
-      if (sides && sides.length <= count.options.length) count.value = String(sides.length)
-      if (!sides && selected.variant) count.value = String(count.options.length)
-      this.players(sides)
-    }
-    for (const [i, id] of (initial.get('bots')?.split(',') ?? []).entries()) {
-      const seat = controls('controller')[i]
-      if (seat && this.bots.some((bot) => bot.id === id) && (i > 0 || this.initialAuto)) seat.value = id
+      const desired = savedBots?.filter(Boolean).length ?? sides?.length
+      if (desired && [...count.options].some((o) => Number(o.value) === desired))
+        count.value = String(desired)
+      if (!sides && selected.variant) count.selectedIndex = count.options.length - 1
+      this.players(sides, savedBots)
     }
     for (const [key, cls] of [
       ['teams', 'team'],
@@ -211,7 +224,11 @@ export class Lobby {
         params &&
         params.length === fields.length &&
         (cls === 'team' || params.every((v, i) => v === '?' || params.indexOf(v) === i)) &&
-        params.every((s, i) => Array.from(fields[i]!.options).some((opt) => opt.value === s))
+        params.every(
+          (s, i) =>
+            (!fields[i]!.disabled || fields[i]!.value === s) &&
+            Array.from(fields[i]!.options).some((opt) => opt.value === s),
+        )
       )
         fields.forEach((ref, i) => {
           ref.value = params[i]!
@@ -230,6 +247,12 @@ export class Lobby {
       const setup = this.get()
       if (!setup) return
       if (this.network) return
+      rememberGame(
+        setup.params,
+        values,
+        select('defeatMode').value,
+        this.fixedSeed ? setup.seed : undefined,
+      )
       this.dialog.close()
       launch(setup)
     }
@@ -262,8 +285,9 @@ export class Lobby {
     const previousSeats = ['country', 'slot', 'team', 'color', 'controller'].map(
       (k) => [k, values(k)] as const,
     )
+    if (!fixedSeed) input('seed').value = String(crypto.getRandomValues(new Uint32Array(1))[0])
     this.network = maps
-    if (user) user.hidden = true
+    if (user) user.hidden = !this.maps.some((m) => m.userMap && maps.has(m.hash))
     this.restoreLocal = () => {
       this.network = undefined
       if (user) user.hidden = false
@@ -278,7 +302,7 @@ export class Lobby {
       this.players()
       for (const [key, list] of previousSeats)
         controls(key).forEach((el, i) => {
-          if (list[i]) el.value = el.dataset.before = list[i]!
+          if (list[i] !== undefined) el.value = el.dataset.before = list[i]!
         })
       this.refresh()
     }
@@ -307,7 +331,7 @@ export class Lobby {
     }
     const map = this.lookup.get(this.list.value)
     if (!map) return null
-    select('players').value = String(map.players)
+    select('players').value = String(seatLimit(map))
     element('playersList').replaceChildren()
     this.players()
     return this.get()
@@ -361,8 +385,8 @@ export class Lobby {
     this.players()
     for (const s of room.seats) {
       const i = s.player - 1
-      controls('slot')[i]!.value = String(s.position)
-      controls('color')[i]!.value = String(colors.indexOf(s.color))
+      controls('slot')[i]!.value = s.position < 0 ? '?' : String(s.position)
+      controls('color')[i]!.value = s.color === '?' ? '?' : String(colors.indexOf(s.color))
     }
     void this.preview.show(this.lookup.get(room.launch.map.hash), this.media.params)
   }
@@ -410,13 +434,13 @@ export class Lobby {
         (mode ? supported(m, this.modes).includes(mode) : supported(m, this.modes).length > 0) &&
         mapEnabled(m, this.plan) &&
         (!this.network ||
-          (m.players >= 2 && this.network.has(m.hash) && networkMap(m, this.plan.enabled))) &&
+          (seatLimit(m) >= 2 && this.network.has(m.hash) && networkMap(m, this.plan.enabled))) &&
         (!source ||
           m.mapMod === source ||
           m.sourcePack === source ||
           m.additionalProviders?.includes(source) ||
           (source === 'user' && m.userMap)) &&
-        (!capacity || m.players === capacity) &&
+        (!capacity || seatLimit(m) === capacity) &&
         (origin === 'all' ||
           m.origin === origin ||
           m.status === origin ||
@@ -449,7 +473,13 @@ export class Lobby {
         const title = mapTitle(m) + (mapTitle(m) === m.name ? '' : '  ·  ' + m.name)
         const id = ambiguous.has(m.name) ? '  #' + m.hash.slice(0, 8) : ''
         const opt = new Option(
-          '[' + m.players + ']  ' + (m.problemSlot || m.partialScript ? '[!] ' : '') + kind + title + id,
+          '[' +
+            seatLimit(m) +
+            ']  ' +
+            (m.problemSlot || m.partialScript ? '[!] ' : '') +
+            kind +
+            title +
+            id,
           m.hash,
         )
         opt.title = tr('{0}\n地图 SHA-256 {1}', title, m.hash)
@@ -468,7 +498,12 @@ export class Lobby {
   }
   private details() {
     const entry = this.lookup.get(this.list.value)
-    this.bots = activeBots(this.data.bots ?? [], this.plan.enabled, entry?.controllers)
+    this.bots = activeBots(
+      this.data.bots ?? [],
+      this.plan.enabled,
+      entry?.controllers,
+      entry?.lobby?.disableBots,
+    )
     this.edition()
     element('summary').title = entry ? tr('地图 SHA-256 {0}', entry.hash) : ''
 
@@ -513,8 +548,12 @@ export class Lobby {
         entry.problemSlot,
       )
     const count = select('players')
-    const max = this.network || this.bots.length ? entry.players : 1
-    const minimum = this.network ? 2 : 1
+    const max = this.network || this.bots.length ? seatLimit(entry) : 1
+    const minimum = Math.max(this.network ? 2 : 1, entry.lobby?.minPlayers ?? 1)
+    if (max < minimum) {
+      button('begin').disabled = true
+      element('error').textContent = tr('地图至少需要 {0} 名玩家，当前没有可用的 BOT。', minimum)
+    }
     const previous = Math.max(minimum, Math.min(max, Number(count.value) || 2))
     count.replaceChildren(
       ...Array.from(
@@ -526,9 +565,10 @@ export class Lobby {
     this.players()
   }
 
-  private players(initial?: string[]) {
+  private players(initial?: string[], saved?: string[]) {
     const box = element('playersList'),
-      total = this.lookup.get(this.list.value)?.players ?? 2
+      entry = this.lookup.get(this.list.value),
+      total = entry?.players ?? 2
     const choices = Object.keys(this.countries)
     const prev = {
       countries: values('country'),
@@ -537,10 +577,27 @@ export class Lobby {
       colors: values('color'),
       controllers: values('controller'),
     }
-    const count = Number(select('players').value)
+    const active = Number(select('players').value)
+    // Show empty seats on maps with fixed roles. Taking a different role
+    // should not require adding bots to fill the intervening seats.
+    const count = !this.network && active && entry?.lobby?.seats?.length ? seatLimit(entry) : active
+    const before = saved ?? prev.controllers
+    const oldHuman = before.indexOf('human')
+    const human =
+      oldHuman >= 0 && oldHuman < count
+        ? oldHuman
+        : !this.bots.length || oldHuman >= 0 || (!this.initialAuto && (!before.length || !!saved))
+          ? 0
+          : -1
+    const taken = new Set<number>()
+    if (human >= 0) taken.add(human)
+    for (const preferExisting of [true, false])
+      for (let i = 0; i < count && taken.size < active; i++)
+        if (!preferExisting || before[i]) taken.add(i)
     box.replaceChildren()
-    element('seatHelp').hidden = count >= 6 && count === total
-    button('addSeat').hidden = (!this.network && !this.bots.length) || count >= total
+    element('seatHelp').hidden = active >= 6 && active === total
+    button('addSeat').hidden =
+      (!this.network && !this.bots.length) || active >= (entry ? seatLimit(entry) : total)
     const defaults = [
       'americans',
       'russians',
@@ -551,11 +608,16 @@ export class Lobby {
       'germans',
       'alliance',
     ]
-    const bad = this.lookup.get(this.list.value)?.problemSlot
+    const fixed = entry?.lobby?.seats?.slice(0, count) ?? []
+    const bad = entry?.problemSlot
     const positions = Array.from({ length: total }, (_, i) => String(i)).filter(
-      (n) => count === total || Number(n) + 1 !== bad,
+      (n) =>
+        (count === total || Number(n) + 1 !== bad) && !fixed.some((s) => s.position === Number(n) + 1),
     )
-    const free = colors.slice(1).map((_, i) => String(i + 1))
+    const free = colors
+      .slice(1)
+      .map((_, i) => String(i + 1))
+      .filter((n) => !fixed.some((s) => s.color === Number(n)))
     const unique = (pool: string[], preferred?: string) => {
       if (preferred === '?') return preferred
       const index = preferred ? pool.indexOf(preferred) : -1
@@ -570,22 +632,54 @@ export class Lobby {
     for (let i = 0; i < count; i++) {
       const row = document.createElement('div')
       row.className = 'slotGrid'
-      const index = document.createElement('span')
+      const rule = fixed[i] ?? {}
+      const index = document.createElement('button')
+      index.type = 'button'
+      index.title = tr('加入此席')
+      index.disabled = !!this.network
       index.className = 'number'
       index.textContent = String(i + 1)
       const controller = field('controller', i, tr('控制方式'))
       if (i === 0) controller.id = 'auto'
-      if (i === 0) controller.add(new Option(tr('玩家'), 'human'))
+      controller.add(new Option(tr('玩家'), 'human'))
       for (const bot of this.bots) controller.add(new Option(caption(bot.label, bot.id), bot.id))
       controller.title = this.bots
         .map((bot) =>
           [caption(bot.label, bot.id), bot.hint && caption(bot.hint, bot.id)].filter(Boolean).join(' · '),
         )
         .join('\n')
-      const previous = prev.controllers[i]
-      const fallback = i === 0 && !previous && !this.initialAuto ? 'human' : (this.bots[0]?.id ?? 'human')
+      if (count > active) {
+        const empty = new Option(tr('空席'), '')
+        empty.disabled = true
+        controller.add(empty)
+      }
+      const prior = before[i]
       controller.value =
-        previous && [...controller.options].some((o) => o.value === previous) ? previous : fallback
+        i === human
+          ? 'human'
+          : !taken.has(i)
+            ? ''
+            : (this.bots.find((bot) => bot.id === prior)?.id ?? this.bots[0]?.id ?? 'human')
+      controller.dataset.before = controller.value
+      const join = () => {
+        if (controller.dataset.before === 'human' && controller.value === 'human') return
+        const fields = controls('controller')
+        const outgoing =
+          fields.find((el) => el !== controller && el.value === 'human') ??
+          (controller.dataset.before === ''
+            ? fields.find((el) => el !== controller && el.value)
+            : undefined)
+        if (outgoing) outgoing.value = outgoing.dataset.before = controller.dataset.before!
+        controller.value = controller.dataset.before = 'human'
+        this.refresh()
+      }
+      index.onclick = join
+      controller.onchange = () => {
+        if (controller.value === 'human') join()
+        else if (controller.dataset.before === '') controller.value = ''
+        controller.dataset.before = controller.value
+        this.refresh()
+      }
       const nation = document.createElement('div'),
         flag = document.createElement('img'),
         country = field('country', i, tr('国家'))
@@ -595,15 +689,19 @@ export class Lobby {
         flag.hidden = true
       }
       nation.append(flag, country)
-      for (const id of choices) country.add(new Option(countryName(id), id))
-      country.add(new Option(tr('随机国家'), '?'))
-      for (const side of ['allies', 'soviet'])
-        if (choices.some((id) => this.countries[id] === side))
-          country.add(new Option(side === 'allies' ? tr('随机盟军') : tr('随机苏军'), '?' + side))
+      for (const [id, label] of countryChoices(this.countries)) country.add(new Option(label, id))
       const first = initial?.[i] ?? prev.countries[i] ?? defaults[i]!
       country.value = Array.from(country.options).some((o) => o.value === first)
         ? first
         : choices[i % choices.length]!
+      if (rule.country) {
+        country.value = rule.country
+        country.disabled = true
+        if (!country.value) {
+          button('begin').disabled = true
+          element('error').textContent = tr('地图指定的国家不可用 · {0}', rule.country)
+        }
+      }
       const color = field('color', i, tr('颜色')),
         team = field('team', i, tr('队伍')),
         slot = field('slot', i, tr('位置'))
@@ -613,18 +711,25 @@ export class Lobby {
         color.add(opt)
       }
       for (const field of [team, slot, color]) field.add(new Option(tr('随机'), '?'))
-      color.value = unique(free, prev.colors[i])
+      color.value = rule.color ? String(rule.color) : unique(free, prev.colors[i])
+      color.disabled = !!rule.color
       team.add(new Option(tr('无'), '0'))
-      for (let n = 1; n <= 16; n++) team.add(new Option(tr('{0} 队', n), String(n)))
-      team.value = prev.teams[i] ?? '0'
+      for (let n = 1; n <= teamLimit; n++) team.add(new Option(tr('{0} 队', n), String(n)))
+      team.value = rule.team !== undefined ? String(rule.team) : (prev.teams[i] ?? '0')
+      team.disabled = rule.team !== undefined
       for (let n = 0; n < total; n++) slot.add(new Option(String(n + 1), String(n)))
-      slot.value = unique(positions, prev.slots[i])
+      slot.value = rule.position ? String(rule.position - 1) : unique(positions, prev.slots[i])
+      slot.disabled = !!rule.position
       for (const field of [slot, color]) {
         field.dataset.before = field.value
         field.onchange = () => {
           const other = controls(field.className).find(
             (opt) => opt !== field && field.value !== '?' && opt.value === field.value,
           )
+          if (other?.disabled) {
+            field.value = field.dataset.before!
+            return
+          }
           if (other) {
             other.value = field.dataset.before!
             other.dataset.before = other.value
@@ -635,7 +740,6 @@ export class Lobby {
       }
       country.onchange = () => this.refresh()
       team.onchange = () => {
-        this.edition()
         this.practiceHint()
       }
       row.append(index, controller, nation, color, team, slot)
@@ -681,7 +785,8 @@ export class Lobby {
     }
   }
   private practiceHint() {
-    const teams = values('team')
+    const players = values('controller')
+    const teams = values('team').filter((_, i) => players[i])
     const solo = teams.length === 1 || (teams[0] !== '0' && teams[0] !== '?' && new Set(teams).size === 1)
     element('lobbyTitle').textContent = this.network
       ? tr('创建房间')
@@ -691,6 +796,11 @@ export class Lobby {
   }
   private refresh() {
     this.practiceHint()
+    for (const controller of controls('controller')) {
+      controller.parentElement!.classList.toggle('vacant', !controller.value)
+      for (const opt of controller.options)
+        opt.disabled = !opt.value || (!controller.value && opt.value !== 'human')
+    }
     for (const color of controls('color')) {
       const row = color.parentElement!,
         tone = colors[Number(color.value)] ?? '#ccc'
@@ -717,42 +827,42 @@ export class Lobby {
   }
   get(): Setup | null {
     const entry = this.lookup.get(this.list.value)
-    if (!entry || !this.plan.enabled.includes(roster.id)) return null
+    if (!entry || !this.plan.enabled.includes(roster.id) || (!this.network && button('begin').disabled))
+      return null
     const mode = (select('mode').value || supported(entry, this.modes)[0]) as MatchMode
     if (!this.modes[mode]) return null
-    // Resolve before launching. Reserve fixed choices even for seats later in the list.
-    let seed = input('seed').valueAsNumber | 0
-    const pick = (pool: string[]) => {
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
-      return pool.splice(Math.floor((seed / 4294967296) * pool.length), 1)[0]!
-    }
-    const draw = (field: string) => {
-      const v = values(field),
-        pool = Array.from(controls(field)[0]!.options, (o) => o.value).filter(
-          (n) => n !== '?' && !v.includes(n),
-        )
-      if (field === 'slot' && pool.length > v.filter((n) => n === '?').length && entry.problemSlot) {
-        const i = pool.indexOf(String(entry.problemSlot - 1))
-        if (i >= 0) pool.splice(i, 1)
-      }
-      return v.map((n) => (n === '?' ? pick(pool) : n))
-    }
-    const slots = draw('slot')
-    if (new Set(slots).size !== slots.length) {
-      element('error').textContent = tr('请为每位玩家选择不同的出生点')
+    const rows = values('controller')
+    const ids = rows.flatMap((value, i) => (value || this.network ? [i + 1] : []))
+    const players = ids.map((id) => rows[id - 1]!)
+    const positions = values('slot'),
+      tints = values('color'),
+      alliances = values('team')
+    let seats
+    try {
+      const countries = values('country')
+      seats = resolveSeats(
+        ids.map((id) => {
+          const i = id - 1,
+            country = countries[i]!
+          return {
+            country,
+            position: positions[i] === '?' ? -1 : Number(positions[i]),
+            color: tints[i] === '?' ? '?' : colors[Number(tints[i])]!,
+            team: alliances[i] === '?' ? -1 : Number(alliances[i]),
+          }
+        }),
+        entry,
+        this.countries,
+        input('seed').valueAsNumber,
+        ids,
+      )
+    } catch (error) {
+      element('error').textContent = String(error)
       return null
     }
-    const palette = draw('color')
-    if (new Set(palette).size !== palette.length) {
-      element('error').textContent = tr('请为每位玩家选择不同的颜色')
-      return null
-    }
-    const teams = values('team').map((t) => (t === '?' ? pick(slots.map((_, i) => String(i + 1))) : t))
-    const sides = values('country').map((id) =>
-      id.startsWith('?')
-        ? pick(Object.keys(this.countries).filter((n) => id === '?' || this.countries[n] === id.slice(1)))
-        : id,
-    )
+    const slots = seats.map((s) => s.position),
+      teams = seats.map((s) => s.team),
+      sides = seats.map((s) => s.country)
     const params = new URLSearchParams({
       mode,
       ...Object.fromEntries(
@@ -765,6 +875,14 @@ export class Lobby {
       map: entry.hash,
       sides: sides.join(','),
       slots: slots.join(','),
+      ...(!this.network
+        ? {
+            ...(ids.length !== rows.length ? { seatIds: ids.join(',') } : {}),
+            computerPlayers: players
+              .flatMap((controller, i) => (controller === 'human' ? [] : [i + 1]))
+              .join(','),
+          }
+        : {}),
       yr: this.plan.enabled.includes(expansion.id) ? '1' : '0',
       rules: this.plan.enabled.includes(extended.id) ? '1' : '0',
       mods: this.media.ids.join(','),
@@ -789,11 +907,9 @@ export class Lobby {
       params,
       entry,
       seed: input('seed').valueAsNumber,
-      auto: select('auto').value !== 'human',
-      strategies: values('controller').map((id) =>
-        id === 'human' ? (this.bots[0]?.id ?? 'manual') : id,
-      ),
-      colors: [colors[0]!, ...palette.map((index) => colors[Number(index)]!)],
+      auto: !players.includes('human'),
+      strategies: players.map((id) => (id === 'human' ? 'manual' : id)),
+      colors: [colors[0]!, ...seats.map((s) => s.color)],
     }
   }
 }

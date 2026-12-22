@@ -9,12 +9,17 @@ export type { MapEntry }
 export const content = resolve(process.env.RTS_USER_DATA ?? resolve(root, '.local'))
 export const assetRoot = resolve(process.env.RTS_ASSETS ?? resolve(root, 'assets'))
 export interface Media {
+  readonly voxelNormals?: Buffer | undefined
   readonly files: { has(name: string): boolean; keys?(): Iterable<string> }
   readonly atlas: Atlases
   bytes(name: string): Buffer | undefined
   ini(name: string): Ini
 }
 export class Library {
+  readonly voxelNormals = (() => {
+    const file = resolve(assetRoot, 'ra2/metadata/vxl-normals.bin')
+    return existsSync(file) ? readFileSync(file) : undefined
+  })()
   readonly atlas: Atlases = JSON.parse(
     readFileSync(resolve(assetRoot, 'ra2/metadata/atlas.json'), 'utf8'),
   )
