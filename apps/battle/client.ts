@@ -593,7 +593,15 @@ export class Client {
     this.update()
   }
   private remember() {
-    for (const [player, memory] of this.memories) memory.observe(this.match.observe(player).query())
+    for (const [player, memory] of this.memories) {
+      // Keep exact per-tick scouting even when the camera is elsewhere.
+      // Control groups additionally need unit replacement notices.
+      memory.observe(
+        player === this.focus || memory.groups.size || this.online
+          ? this.match.observe(player).query()
+          : this.match.chart(player),
+      )
+    }
     if (this.focus === 0) this.memory.observe(this.match.overview().query())
     const film = this.match.replay
     if (film && (this.time - film.first) % 600 === 0 && !this.match.ended)

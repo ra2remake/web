@@ -29,7 +29,7 @@ import { mount } from './actors.js'
 import { heading } from './motion.js'
 import { paintEffects, paintSky } from './effects.js'
 import type { Row, Point } from '@ra2remake/engine/modules/tactics/api.js'
-import { canPlace, occupied } from '@ra2remake/engine/apps/briefing.js'
+import { canPlace, placementMask, type PlacementMask } from '@ra2remake/engine/apps/briefing.js'
 import { Client, element } from './client.js'
 import { Land, diamond, distance, boxDrag } from './land.js'
 
@@ -185,7 +185,7 @@ export class Scene {
     this.beacon = { at, time: this.game.time, color }
   }
   private placement:
-    | { rows: readonly Row[]; sight: Client['sight']; ore: number; blocked: Set<number> }
+    | { rows: readonly Row[]; sight: Client['sight']; ore: number; blocked: PlacementMask }
     | undefined
   private occupation() {
     const g = this.game,
@@ -194,7 +194,7 @@ export class Scene {
       ore = sight.oreRevision
     const last = this.placement
     if (last && last.rows === rows && last.sight === sight && last.ore === ore) return last.blocked
-    const blocked = occupied(g.publicMap, rows, g.knownOre.values(), g.broken, g.budget.rubble)
+    const blocked = placementMask(g.publicMap, rows, g.knownOre.values(), g.broken, g.budget.rubble)
     this.placement = { rows, sight, ore, blocked }
     return blocked
   }
@@ -368,132 +368,138 @@ export class Scene {
     }
     this.hover = this.pointer ? this.pick(this.pointer) : undefined
     const queue: Draw[] = []
-    for (const field of g.knownOre.values()) {
-      const p = land.iso(field)
-      if (!land.inView(p, 60)) continue
-      if (!g.ground.draw(c, oreKey(field), p.x, p.y)) {
-        c.fillStyle = field.kind === 'ore' ? '#f2c449' : '#72ebe1'
-        for (let i = 0; i < Math.min(5, field.amount); i++) {
-          c.beginPath()
-          c.ellipse(p.x + ((i * 13) % 29) - 14, p.y + ((i * 7) % 11) - 5, 4, 3, 0, 0, 2 * Math.PI)
-          c.fill()
+    // Share the sprite pass with ore and flat scenery. Flush before any
+    // direct Canvas painting to preserve the original back-to-front order.
+    const layer = this.layer.begin(c, this.roster.length)
+    this.markers.layer = g.sprites.layer = g.ground.layer = layer
+    try {
+      const ore = g.knownOre
+      for (const { key, pos: p } of land.visibleOre) {
+        if (!land.inView(p, 60)) continue
+        const field = ore.get(key)!
+        if (!g.ground.draw(c, oreKey(field), p.x, p.y)) {
+          layer?.flush()
+          c.fillStyle = field.kind === 'ore' ? '#f2c449' : '#72ebe1'
+          for (let i = 0; i < Math.min(5, field.amount); i++) {
+            c.beginPath()
+            c.ellipse(p.x + ((i * 13) % 29) - 14, p.y + ((i * 7) % 11) - 5, 4, 3, 0, 0, 2 * Math.PI)
+            c.fill()
+          }
+        }
+        const seed = (Math.imul(field.x, 1327) ^ Math.imul(field.y, 7151)) >>> 0
+        const phase = (this.now + seed) % ((field.kind === 'gem' ? 160 : 260) + (seed % 140))
+        if (phase < 12)
+          g.sprites.draw(c, 'fx:spark', p.x + (seed % 29) - 14, p.y - 7 + (seed % 11), 0, phase * 0.5)
+      }
+      for (const a of g.budget.hazards) {
+        const p = land.iso(a.at),
+          radius = a.range * 42.43
+        if (!land.inView(p, radius)) continue
+        layer?.flush()
+        c.save()
+        c.translate(p.x, p.y)
+        c.globalAlpha *= a.intensity === undefined ? 1 : Math.max(0.15, a.intensity / 100)
+        c.scale(1, 0.5)
+        const tint = c.createRadialGradient(0, 0, 0, 0, 0, radius)
+        tint.addColorStop(0, '#65ff2477')
+        tint.addColorStop(0.72, '#7cff2033')
+        tint.addColorStop(1, '#81ff2000')
+        c.fillStyle = tint
+        c.fillRect(-radius, -radius, radius * 2, radius * 2)
+        c.restore()
+      }
+      for (const at of g.budget.crates) {
+        const p = land.iso(at)
+        if (!g.ground.draw(c, 'crate', p.x, p.y)) {
+          layer?.flush()
+          c.fillStyle = '#bc8851'
+          c.fillRect(p.x - 10, p.y - 9, 20, 13)
+          c.strokeStyle = '#553412'
+          c.strokeRect(p.x - 10, p.y - 9, 20, 13)
         }
       }
-      const seed = (Math.imul(field.x, 1327) ^ Math.imul(field.y, 7151)) >>> 0
-      const phase = (this.now + seed) % ((field.kind === 'gem' ? 160 : 260) + (seed % 140))
-      if (phase < 12)
-        g.sprites.draw(c, 'fx:spark', p.x + (seed % 29) - 14, p.y - 7 + (seed % 11), 0, phase * 0.5)
-    }
-    for (const a of g.budget.hazards) {
-      const p = land.iso(a.at),
-        radius = a.range * 42.43
-      if (!land.inView(p, radius)) continue
-      c.save()
-      c.translate(p.x, p.y)
-      c.globalAlpha *= a.intensity === undefined ? 1 : Math.max(0.15, a.intensity / 100)
-      c.scale(1, 0.5)
-      const tint = c.createRadialGradient(0, 0, 0, 0, 0, radius)
-      tint.addColorStop(0, '#65ff2477')
-      tint.addColorStop(0.72, '#7cff2033')
-      tint.addColorStop(1, '#81ff2000')
-      c.fillStyle = tint
-      c.fillRect(-radius, -radius, radius * 2, radius * 2)
-      c.restore()
-    }
-    for (const at of g.budget.crates) {
-      const p = land.iso(at)
-      if (!g.ground.draw(c, 'crate', p.x, p.y)) {
-        c.fillStyle = '#bc8851'
-        c.fillRect(p.x - 10, p.y - 9, 20, 13)
-        c.strokeStyle = '#553412'
-        c.strokeRect(p.x - 10, p.y - 9, 20, 13)
+      for (const { sprite, pos, flat } of land.visibleDecor) {
+        if (!land.inView(pos)) continue
+        const key = land.terrain.decoration(sprite, g.broken)
+        if (!key) continue
+        if (flat) {
+          g.ground.draw(c, key, pos.x, pos.y)
+          continue
+        }
+        let age = this.now / 5
+        if (sprite.name.startsWith('tibtre')) {
+          const vent = g.notices.findLast(
+            (e) =>
+              e.signal.type === 'battle:notice' &&
+              e.signal.kind === 'ore:spawned' &&
+              e.signal.x === sprite.x &&
+              e.signal.y === sprite.y,
+          )
+          const elapsed = vent ? this.now - vent.tick : Infinity
+          age = elapsed >= 0 && elapsed < 24 ? (elapsed * g.ground.size(key)) / 24 : 0
+        }
+        g.ground.draw(c, key + ':shadow', pos.x, pos.y, 0, age)
+        queue.push({
+          depth: pos.y,
+          paint: () => {
+            g.ground.draw(c, key, pos.x, pos.y, 0, age)
+          },
+        })
       }
-    }
-    for (const { sprite, pos, flat } of land.visibleDecor) {
-      if (!land.inView(pos)) continue
-      const key = land.terrain.decoration(sprite, g.broken)
-      if (!key) continue
-      if (flat) {
-        g.ground.draw(c, key, pos.x, pos.y)
-        continue
+      const tree = (cell: Point, pos: Point) => {
+        const f = this.tree(cell)
+        g.ground.draw(c, 'mirage:shadow', pos.x, pos.y, 0, f)
+        queue.push({
+          depth: pos.y,
+          paint: () => {
+            g.ground.draw(c, 'mirage', pos.x, pos.y, 0, f)
+          },
+        })
       }
-      let age = this.now / 5
-      if (sprite.name.startsWith('tibtre')) {
-        const vent = g.notices.findLast(
-          (e) =>
-            e.signal.type === 'battle:notice' &&
-            e.signal.kind === 'ore:spawned' &&
-            e.signal.x === sprite.x &&
-            e.signal.y === sprite.y,
-        )
-        const elapsed = vent ? this.now - vent.tick : Infinity
-        age = elapsed >= 0 && elapsed < 24 ? (elapsed * g.ground.size(key)) / 24 : 0
+      for (const cell of g.budget.scenery ?? []) {
+        const pos = land.iso(cell)
+        if (land.inView(pos)) tree(cell, pos)
       }
-      g.ground.draw(c, key + ':shadow', pos.x, pos.y, 0, age)
-      queue.push({
-        depth: pos.y,
-        paint: () => {
-          g.ground.draw(c, key, pos.x, pos.y, 0, age)
-        },
-      })
-    }
-    const tree = (cell: Point, pos: Point) => {
-      const f = this.tree(cell)
-      g.ground.draw(c, 'mirage:shadow', pos.x, pos.y, 0, f)
-      queue.push({
-        depth: pos.y,
-        paint: () => {
-          g.ground.draw(c, 'mirage', pos.x, pos.y, 0, f)
-        },
-      })
-    }
-    for (const cell of g.budget.scenery ?? []) {
-      const pos = land.iso(cell)
-      if (land.inView(pos)) tree(cell, pos)
-    }
-    // Map objects outside LocalSize can project into the viewport. They
-    // have no simulation entity and must stay out of the selection roster.
-    if (!g.shroud)
-      for (const item of g.data.landscape.border) {
-        const pos = land.iso(item)
-        const d = g.catalog[item.type]
-        if (!d || !land.inView(pos)) continue
-        const key = 'actor:' + item.type
-        g.sprites.draw(c, key + ':base', pos.x, pos.y)
+      // Map objects outside LocalSize can project into the viewport. They
+      // have no simulation entity and must stay out of the selection roster.
+      if (!g.shroud)
+        for (const item of g.data.landscape.border) {
+          const pos = land.iso(item)
+          const d = g.catalog[item.type]
+          if (!d || !land.inView(pos)) continue
+          const key = 'actor:' + item.type
+          g.sprites.draw(c, key + ':base', pos.x, pos.y)
+          g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
+          queue.push({
+            depth: pos.y + (d.width + d.height - 2) * 9,
+            paint: () => {
+              if (item.hp > 128 || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y))
+                g.sprites.draw(c, key, pos.x, pos.y)
+            },
+          })
+        }
+      // Old sightings are scenery only. They never become selectable entities.
+      for (const [cell, memory] of g.structures) {
+        if (g.contacts.has(cell) || (g.shroud && !memory.seen)) continue
+        const pos = land.iso(memory)
+        if (!land.inView(pos)) continue
+        const key = 'actor:' + memory.type,
+          d = g.catalog[memory.type]!
+        g.sprites.draw(c, key + ':base', pos.x, pos.y, memory.owner)
         g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
         queue.push({
           depth: pos.y + (d.width + d.height - 2) * 9,
           paint: () => {
-            if (item.hp > 128 || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y))
-              g.sprites.draw(c, key, pos.x, pos.y)
+            c.save()
+            if (memory.seen) c.globalAlpha = 0.72
+            if (!memory.damaged || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y, memory.owner))
+              g.sprites.draw(c, key, pos.x, pos.y, memory.owner)
+            c.restore()
           },
         })
       }
-    // Old sightings are scenery only. They never become selectable entities.
-    for (const [cell, memory] of g.structures) {
-      if (g.contacts.has(cell) || (g.shroud && !memory.seen)) continue
-      const pos = land.iso(memory)
-      if (!land.inView(pos)) continue
-      const key = 'actor:' + memory.type,
-        d = g.catalog[memory.type]!
-      g.sprites.draw(c, key + ':base', pos.x, pos.y, memory.owner)
-      g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
-      queue.push({
-        depth: pos.y + (d.width + d.height - 2) * 9,
-        paint: () => {
-          c.save()
-          if (memory.seen) c.globalAlpha = 0.72
-          if (!memory.damaged || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y, memory.owner))
-            g.sprites.draw(c, key, pos.x, pos.y, memory.owner)
-          c.restore()
-        },
-      })
-    }
-    for (const [id, end] of this.openUntil) if (end < g.time) this.openUntil.delete(id)
-    this.routes.clear()
-    const layer = this.layer.begin(c, this.roster.length)
-    this.markers.layer = g.sprites.layer = g.ground.layer = layer
-    try {
+      for (const [id, end] of this.openUntil) if (end < g.time) this.openUntil.delete(id)
+      this.routes.clear()
       for (const sprite of this.roster) {
         const { row: r, pos, air } = sprite,
           d = g.catalog[r.type]!,

@@ -35,6 +35,7 @@ const errors: Record<string, string> = localTable(() => ({
   INVALID_NAME: tr('名称或消息为空、过长或包含无效字符'),
   NAME_IN_USE: tr('用户名已被使用'),
   INCOMPATIBLE_PROTOCOL: tr('服务器与客户端的协议版本不同'),
+  FILE_TOO_LARGE: tr('文件超过 64 MiB 限制'),
   ROOM_UNAVAILABLE: tr('房间不可用，请刷新列表'),
   MISSING_MODS: tr('缺少或版本不兼容的 MOD'),
   MISSING_MAP: tr('缺少房间所需的地图'),

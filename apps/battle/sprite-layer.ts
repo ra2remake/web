@@ -29,7 +29,7 @@ export class SpriteLayer {
     const { width, height } = ctx.canvas
     if (
       this.mode === 'canvas' ||
-      (this.mode === 'auto' && actors < (this.active ? 640 : 768)) ||
+      (this.mode === 'auto' && actors < (this.active ? 32 : 40)) ||
       !width ||
       !height ||
       width * height > 9 * 1024 * 1024
@@ -65,7 +65,7 @@ export class SpriteLayer {
     if (!ctx) return
     this.commands.finish()
     if (!this.commands.size) return
-    if (this.accelerator && this.passes < 3 && (this.mode === 'webgl' || this.commands.size >= 192)) {
+    if (this.accelerator && this.passes < 3 && (this.mode === 'webgl' || this.commands.size >= 96)) {
       try {
         this.accelerator.draw(ctx, this.commands)
         this.passes++

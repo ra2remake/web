@@ -21,6 +21,7 @@ export function diamond(c: CanvasPath, p: Point, width = 1, height = 1) {
   c.closePath()
 }
 const SIZE = 768
+const MARGIN = 192
 const address = (x: number, y: number) => x + ':' + y
 export class Land {
   center: Point
@@ -28,6 +29,16 @@ export class Land {
   width = 0
   height = 0
   private readonly chunks = new Map<string, HTMLCanvasElement>()
+  private slowFrames = 0
+  private backdrop?:
+    | {
+        image: HTMLCanvasElement
+        zoom: number
+        zoomY: number
+        x: number
+        y: number
+      }
+    | undefined
   private readonly cells = new Map<string, Tile[]>()
   private readonly shroud: Shroud
   private readonly scanner: Radar
@@ -44,6 +55,24 @@ export class Land {
   }
   get visibleAttached() {
     return this.terrainBins.nearby(this)
+  }
+  private fieldBins?: {
+    sight: Client['sight']
+    revision: number
+    index: Scenery<{ key: number; pos: Point }>
+  }
+  get visibleOre() {
+    const sight = this.game.sight
+    let bins = this.fieldBins
+    if (!bins || bins.sight !== sight || bins.revision !== sight.oreRevision) {
+      const cells = Array.from(sight.ore, ([key, field]) => ({ key, pos: this.iso(field) }))
+      this.fieldBins = bins = {
+        sight,
+        revision: sight.oreRevision,
+        index: new Scenery(cells, (cell) => cell.pos),
+      }
+    }
+    return bins.index.nearby(this, 60)
   }
   readonly rect: { left: number; top: number; width: number; height: number }
   get levelTable() {
@@ -200,20 +229,79 @@ export class Land {
   begin(ctx: CanvasRenderingContext2D) {
     const scale = this.canvas.width / Math.max(1, this.width)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.fillStyle = '#0b1114'
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
     const left = this.center.x - this.width / (2 * this.zoom),
       top = this.center.y - this.height / (2 * this.zoom)
     const zoom = scale * this.zoom,
       zoomY = (this.canvas.height / Math.max(1, this.height)) * this.zoom
-    ctx.setTransform(zoom, 0, 0, zoomY, -left * zoom, -top * zoomY)
+    const x = left * zoom,
+      y = top * zoomY
+    const { width, height } = this.canvas
+    const w = width + MARGIN * 2,
+      h = height + MARGIN * 2
+    let cache = this.backdrop
+    if (
+      cache &&
+      (cache.zoom !== zoom ||
+        cache.zoomY !== zoomY ||
+        cache.image.width !== w ||
+        cache.image.height !== h)
+    ) {
+      cache = this.backdrop = undefined
+      this.slowFrames = 0
+    }
+    // On a software canvas, re-sampling all visible terrain can cost
+    // more than the sprites. Reuse an opaque, screen-resolution patch only
+    // after several slow draws, never on the strength of a cold chunk load.
+    if (this.slowFrames >= 6 && width && height && w * h <= 4 * 1024 * 1024) {
+      let dx = cache ? Math.round(x - cache.x) : -1,
+        dy = cache ? Math.round(y - cache.y) : -1
+      if (!cache || dx < 0 || dy < 0 || dx + width > w || dy + height > h) {
+        const image = cache?.image ?? document.createElement('canvas')
+        if (!cache) {
+          image.width = w
+          image.height = h
+        }
+        cache = this.backdrop = { image, zoom, zoomY, x: x - MARGIN, y: y - MARGIN }
+        const surface = image.getContext('2d', { alpha: false })!
+        surface.setTransform(1, 0, 0, 1, 0, 0)
+        this.paintTerrain(surface, zoom, zoomY, cache.x, cache.y)
+        dx = dy = MARGIN
+      }
+      ctx.drawImage(cache.image, dx, dy, width, height, 0, 0, width, height)
+      // Only the static background snaps to the device pixel grid. Keep
+      // moving units, effects, map picking and fog in world coordinates.
+      ctx.fillStyle = '#0b1114'
+      ctx.setTransform(zoom, 0, 0, zoomY, -x, -y)
+      ctx.imageSmoothingEnabled = this.zoom < 1.15
+    } else {
+      const before = performance.now(),
+        previous = this.chunks.size
+      this.paintTerrain(ctx, zoom, zoomY, x, y)
+      if (previous === this.chunks.size && performance.now() - before >= 2.5) this.slowFrames++
+      else this.slowFrames = 0
+    }
+  }
+  private paintTerrain(
+    ctx: CanvasRenderingContext2D,
+    zoom: number,
+    zoomY: number,
+    dx: number,
+    dy: number,
+  ) {
+    ctx.fillStyle = '#0b1114'
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+    ctx.setTransform(zoom, 0, 0, zoomY, -dx, -dy)
     ctx.imageSmoothingEnabled = this.zoom < 1.15
     const previous = this.chunks.size
     let visible = 0
-    for (let y = Math.floor(top / SIZE); y <= Math.floor((top + this.height / this.zoom) / SIZE); y++)
+    for (
+      let y = Math.floor(dy / zoomY / SIZE);
+      y <= Math.floor((dy + ctx.canvas.height) / zoomY / SIZE);
+      y++
+    )
       for (
-        let x = Math.floor(left / SIZE);
-        x <= Math.floor((left + this.width / this.zoom) / SIZE);
+        let x = Math.floor(dx / zoom / SIZE);
+        x <= Math.floor((dx + ctx.canvas.width) / zoom / SIZE);
         x++
       ) {
         visible++
