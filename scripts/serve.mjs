@@ -1,9 +1,18 @@
 import { createServer } from 'node:http'
 import { createWebHandler } from './library.mjs'
-let port = Number(process.env.PORT ?? 4173)
-const handle = createWebHandler({ allowEditing: true })
+let port = Number(process.env.PORT ?? 3020)
+const publicHost = process.env.WEB_PUBLIC_HOST?.trim().toLowerCase()
+const handle = createWebHandler({
+  allowEditing: !publicHost,
+  serverUrl: process.env.WEB_SERVER_URL,
+})
 const server = createServer((req, res) => {
-  if (!['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host)) {
+  const host = req.headers.host?.toLowerCase()
+  if (
+    host !== '127.0.0.1:' + port &&
+    host !== 'localhost:' + port &&
+    !(publicHost && host === publicHost)
+  ) {
     res.writeHead(403)
     return res.end('Forbidden')
   }
@@ -12,7 +21,7 @@ const server = createServer((req, res) => {
 export const listening = new Promise((accept, reject) => {
   // IndexedDB belongs to a browser origin. Reusing the first free fallback
   // keeps saves available when a second session repeatedly needs another port.
-  const alternatives = port === 4173 ? [4174, 4175, 4176, 14173, 14174, 0] : []
+  const alternatives = !publicHost && process.env.PORT === undefined ? [3022, 3023, 3024, 0] : []
   const retry = (error) => {
     if (error.code !== 'EADDRINUSE' || !alternatives.length) return reject(error)
     server.once('error', retry)

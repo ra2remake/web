@@ -26,9 +26,11 @@ server.listen(8080, '127.0.0.1')
 
 ## 目录与运行
 
-在工作区根执行 `npm run build`、`npm start`，打开控制台打印的 `/battle` 地址。默认绑定 `127.0.0.1:4173`，端口占用时尝试备用端口。可设置 `PORT`。网页的 IndexedDB 与浏览器来源绑定，更换端口前请导出重要记录。
+在工作区根执行 `npm run build`、`npm start`，打开控制台打印的 `/battle` 地址。默认绑定 `127.0.0.1:3020`，端口占用时尝试备用端口。可设置 `PORT`。网页的 IndexedDB 与浏览器来源绑定，更换端口前请导出重要记录。
 
-- `scripts/serve.mjs` 提供 HTML、CSS、编译后的 ESM 和受限游戏 API。浏览器导入映射位于 `apps/battle/index.html`。服务只为本机启动页面，不承担网络对战和权威模拟。
+反向代理部署时，设置 `WEB_PUBLIC_HOST` 为代理转发的 Host（如 `game.example.org`），显式指定 `PORT=3020`。此模式仍只监听回环地址，允许指定的 Host，并关闭编辑器、资源导入和端口回退。可用 `WEB_SERVER_URL=ws://server.example.org/battle` 指定联机默认地址，玩家保存的地址优先。库模式可传入 `createWebHandler({ serverUrl })`，由宿主检查 Host。
+
+- `scripts/serve.mjs` 提供 HTML、CSS、编译后的 ESM 和受限游戏 API。浏览器导入映射位于 `apps/battle/index.html`。联机对战和权威模拟由独立服务器承担。
 - `apps/battle/online.ts` 在主菜单提供联机入口。先在主机运行 `npm run server`，再填写服务器地址和用户名。`online-room.ts` 展示席位、规则和准备确认。开局后按回车聊天，点击“联机存档”保存至服务器。赛后可以下载本局录像，也可以在大厅查询公开录像。
 - `apps/battle` 包含页面、控件、画布绘制、GPU 适配、声音和 IndexedDB。`apps/scene.ts` 组合规则结果与纯表现函数。
 - `apps/import` 保留服务端的媒体解码、缓存和发布。`library.ts` 加载预处理场景，`installed.ts` 配对数据与表现，`resources.ts` 从 MOD 优先读取资源。`apps/web/markup.ts` 提供标记辅助。

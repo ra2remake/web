@@ -23,7 +23,15 @@ const { editorHost } = await import('./editors.mjs')
 
 // Node request listener or a connect-style middleware. No socket or process
 // lifecycle is owned by this module. Each host controls its own content cache.
-export function createWebHandler({ allowEditing = false, rootPage = true } = {}) {
+export function createWebHandler({ allowEditing = false, rootPage = true, serverUrl } = {}) {
+  let serverTag = ''
+  if (serverUrl) {
+    const url = new URL(serverUrl)
+    if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password)
+      throw new Error('Invalid WebSocket server URL')
+    const safe = url.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
+    serverTag = '<meta name="battle-server" content="' + safe + '" />'
+  }
   let battle
   const editors = editorHost(() => {
     battle = undefined
@@ -73,7 +81,14 @@ export function createWebHandler({ allowEditing = false, rootPage = true } = {})
       return typeof next === 'function' ? next() : send(res, 'text/plain', 'Forbidden', 403)
     if (battleFiles.has(url)) {
       const type = url.endsWith('.css') ? 'text/css' : 'text/html'
-      return send(res, type, readFileSync(resolve(root, battleFiles.get(url))))
+      const file = readFileSync(resolve(root, battleFiles.get(url)))
+      if (serverTag && (url === '/' || url === '/battle'))
+        return send(
+          res,
+          type,
+          file.toString().replace('</head>', () => serverTag + '</head>'),
+        )
+      return send(res, type, file)
     }
     if (/^\/battle\/(maps|art|ground|start|audio|preview|manifest|music|panel)$/.test(url)) {
       if (req.headers['sec-fetch-site'] === 'cross-site') return send(res, 'text/plain', 'Forbidden', 403)

@@ -107,11 +107,12 @@ export class OnlinePanel {
       if (this.film) download('replay', this.film.name, this.film.data)
     }
     input('netAddress').value =
+      document.querySelector<HTMLMetaElement>('meta[name="battle-server"]')?.content ||
       (location.protocol === 'https:' ? 'wss://' : 'ws://') +
-      location.hostname +
-      ':' +
-      defaultPort +
-      '/battle'
+        location.hostname +
+        ':' +
+        defaultPort +
+        '/battle'
     try {
       const saved = JSON.parse(localStorage.getItem(this.key) ?? 'null')
       if (saved?.address) input('netAddress').value = saved.address

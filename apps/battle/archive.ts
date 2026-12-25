@@ -294,7 +294,11 @@ export class LibraryPanel {
           ? game.match.saveGame(launch, game.saveNotes(land.center, land.zoom))
           : game.match.recording(launch)
       const summary = readRecord(text)
-      const id = mode === 'auto' ? 'latest' : crypto.randomUUID()
+      // HTTP test hosts support getRandomValues but may lack randomUUID.
+      const id =
+        mode === 'auto'
+          ? 'latest'
+          : (crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-'))
       const meta: EntryInfo = {
         id,
         label,
