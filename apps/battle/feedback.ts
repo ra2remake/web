@@ -430,6 +430,7 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
       localSound(g, r.type, 'createsound', r)
     return
   }
+  if ((prev.diving && c.surfaced) || (prev.surfaced && c.diving)) globalSound(g, 'cloak', r)
   if (c.attached === 'grapple' && !prev.attached) g.sound('squidattack', { at: r, cooldown: 2200 })
   if (c.warming && !prev.warming && building(d)) {
     const cue = g.sprites.animation('actor:' + r.type + ':special')?.report

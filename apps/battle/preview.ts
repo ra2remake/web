@@ -5,6 +5,7 @@ import type { Preview } from '@ra2remake/view/apps/bridge.js'
 import { element } from './client.js'
 import type { Entry } from './client.js'
 import { decodePreview, drawPreview } from './minimap.js'
+import { canvasPoint } from './display.js'
 
 export class MapPreview {
   private readonly canvas = element<HTMLCanvasElement>('preview')
@@ -18,9 +19,9 @@ export class MapPreview {
   }
   constructor() {
     this.canvas.onclick = (event) => {
-      const rect = this.canvas.getBoundingClientRect()
-      const x = ((event.clientX - rect.left) * this.canvas.width) / rect.width,
-        y = ((event.clientY - rect.top) * this.canvas.height) / rect.height
+      const point = canvasPoint(this.canvas, event)
+      const x = (point.x * this.canvas.width) / this.canvas.clientWidth,
+        y = (point.y * this.canvas.height) / this.canvas.clientHeight
       const hit = this.circles.find((p) => Math.hypot(p.x - x, p.y - y) < 25)
       const slots = this.slots(),
         one = slots.find(

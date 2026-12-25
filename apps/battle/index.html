@@ -3,6 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>RTS Lab · 遭遇战</title>
     <link rel="stylesheet" href="/battle.css" />
     <link rel="stylesheet" href="/front.css" />
@@ -29,6 +31,7 @@
     <div id="front" class="shell">
       <div class="cabinet">
         <div class="hero">
+          <div class="displayModes"></div>
           <div id="fallbackTitle"><small>RTS LAB</small>红色警戒 2</div>
           <img id="cover" alt="" hidden />
           <div class="rivets" aria-hidden="true"></div>
@@ -60,6 +63,7 @@
     </div>
     <header>
       <button id="menu" title="返回主菜单，暂停当前对局">菜单</button>
+      <div class="displayModes"></div>
       <button id="files" title="存档、读档与录像">存档</button>
       <button id="networkChat" hidden>聊天</button>
       <button id="serverSave" hidden>联机存档</button>

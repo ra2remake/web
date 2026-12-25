@@ -18,6 +18,7 @@ import { button, element, say } from './client.js'
 import type { Client } from './client.js'
 import type { Scene } from './scene.js'
 import { boxDrag } from './land.js'
+import { canvasPoint } from './display.js'
 import type { Panel } from './panel.js'
 
 // Capture only after crossing the drag threshold. A stationary pointer
@@ -156,10 +157,7 @@ export class Controls {
   ) {
     const { canvas, land } = scene
     const opts = { signal: this.abort.signal }
-    const at = (e: MouseEvent) => {
-      const box = canvas.getBoundingClientRect()
-      return { x: e.clientX - box.left, y: e.clientY - box.top }
-    }
+    const at = (e: MouseEvent) => canvasPoint(canvas, e)
     let scroll: { at: Point; drag: boolean } | undefined
     const form = element<HTMLFormElement>('beaconForm'),
       message = element<HTMLInputElement>('beaconText')
@@ -346,8 +344,13 @@ export class Controls {
             return
           }
         }
+        const picked = box ? scene.box(from, p) : undefined
+        if (picked && !picked.length) {
+          this.lastId = 0
+          return
+        }
         if (!e.shiftKey) g.selected.clear()
-        if (box) for (const id of scene.box(from, p)) g.selected.add(id)
+        if (picked) for (const id of picked) g.selected.add(id)
         else if (hit && !g.tag(hit.type, 'unselectable')) {
           if (e.shiftKey && g.selected.has(hit.id)) g.selected.delete(hit.id)
           else g.selected.add(hit.id)
@@ -373,7 +376,7 @@ export class Controls {
       },
       { ...opts, passive: false },
     )
-    const radar = element('radar')
+    const radar = element<HTMLCanvasElement>('radar')
     let radarDrag = false
     for (const event of ['pointerup', 'pointercancel', 'pointerleave'])
       radar.addEventListener(
@@ -395,7 +398,7 @@ export class Controls {
           return
         }
         if (e.button !== 0) return
-        const point = { x: e.offsetX, y: e.offsetY }
+        const point = canvasPoint(radar, e)
         if (
           !g.auto &&
           !g.observer &&
@@ -427,7 +430,7 @@ export class Controls {
       'pointermove',
       (e) => {
         if (radarDrag && g.budget.radar && g.budget.storm !== 'active' && e.buttons === 1)
-          land.radarFocus({ x: e.offsetX, y: e.offsetY })
+          land.radarFocus(canvasPoint(radar, e))
       },
       opts,
     )
@@ -494,6 +497,11 @@ export class Controls {
     window.addEventListener(
       'resize',
       () => {
+        scene.pointer = undefined
+        scene.drag = undefined
+        this.pan = undefined
+        scroll = undefined
+        this.panning = false
         land.resize()
         scene.draw()
       },
@@ -762,6 +770,7 @@ export class Controls {
         units.some((u) => canTarget(g.rules, u, hit))
       )
         return attackCursor()
+      if (!hit.owner && units.some((u) => !building(g.catalog[u.type]!))) return 'redirect'
       return select
     }
     const key = at.y * g.rules.map.width + at.x
@@ -774,7 +783,15 @@ export class Controls {
     if (units.some((u) => g.canRally(u) || g.canPack(u))) return 'move'
     if (!units.some((u) => !building(g.catalog[u.type]!))) return 'arrow'
     if (g.shroud && !g.remembers(key) && !g.sees(key)) return 'move'
-    return units.some((u) => knownPassable(g.rules, g.rules.units[u.type]!.movement, at, g.broken))
+    return units.some((u) =>
+      knownPassable(
+        g.rules,
+        g.rules.units[u.type]!.movement,
+        at,
+        g.broken,
+        g.catalog[u.type]!.group === 'vehicle',
+      ),
+    )
       ? 'move'
       : 'redirect'
   }
@@ -820,7 +837,7 @@ export class Controls {
   private order(p: Point, force = false, action?: string, alt = false, radarHit?: Row | null) {
     const { g, scene } = this,
       hit = radarHit === undefined ? scene.pick(p) : (radarHit ?? undefined),
-      at = scene.land.pick(p)
+      at = action === 'redirect' && hit ? { x: hit.x, y: hit.y } : scene.land.pick(p)
     if (g.tool === 'beacon') {
       g.cancel()
       if (at.x < 0 || at.y < 0 || at.x >= g.rules.map.width || at.y >= g.rules.map.height) return
@@ -876,7 +893,10 @@ export class Controls {
     const advancing = action === 'advance' || g.tool === 'advance'
     const obstacle = force && !hit ? scene.obstacle(p, at) : undefined
     const ore = action === 'service'
-    const positions = [at, ...ring(at), ...ring(at, 1, 1, 2), ...ring(at, 1, 1, 3), ...ring(at, 1, 1, 4)]
+    const around = action === 'redirect' && hit ? g.catalog[hit.type] : undefined
+    const positions = around
+      ? [...ring(at, around.width, around.height), ...ring(at, around.width, around.height, 2)]
+      : [at, ...ring(at), ...ring(at, 1, 1, 2), ...ring(at, 1, 1, 3), ...ring(at, 1, 1, 4)]
     const reserved = new Set<Point>()
     let hostile = false
     let response: Response | undefined
@@ -954,6 +974,7 @@ export class Controls {
       }
       if (
         hit &&
+        action !== 'redirect' &&
         (action === 'dynamite'
           ? g.tag(u.type, 'saboteur') && u.id !== hit.id
           : !allied(g.rules, g.player, hit.owner) ||
@@ -972,11 +993,19 @@ export class Controls {
       const movement = g.rules.units[u.type]!.movement
       // Send the requested cell to the simulation for a reachability search.
       // Only fan out formations when the actual destination is traversable.
-      const tile = !knownPassable(g.rules, movement, at, g.broken)
-        ? at
-        : (positions.find(
-            (point) => !reserved.has(point) && knownPassable(g.rules, movement, point, g.broken),
-          ) ?? at)
+      const passable = (point: Point) =>
+        knownPassable(g.rules, movement, point, g.broken, d.group === 'vehicle')
+      // Approach the nearest accessible side, especially on large foundations.
+      if (around) {
+        const distance = (q: Point) => (u.x - q.x) ** 2 + (u.y - q.y) ** 2
+        const ringOf = (q: Point) =>
+          Math.max(at.x - q.x, q.x - at.x - around.width + 1, at.y - q.y, q.y - at.y - around.height + 1)
+        positions.sort((a, b) => ringOf(a) - ringOf(b) || distance(a) - distance(b))
+      }
+      const tile =
+        !around && !passable(at)
+          ? at
+          : (positions.find((point) => !reserved.has(point) && passable(point)) ?? at)
       reserved.add(tile)
       confirm(u, advancing && (!hit || canTarget(g.rules, u, hit)) ? 'attack' : 'move')
       g.send(advancing ? 'order:advance' : 'order:move', { entity, ...tile })

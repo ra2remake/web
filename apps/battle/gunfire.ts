@@ -381,12 +381,18 @@ export function gunfire(
   if (style?.path === 'jump' && style.projectile && g.sprites.size(style.projectile)) {
     // The projectile is the actual attacker for this animation. A parasite
     // that left the world on impact will not jump back out of its victim.
+    // Dogs land at the target. A second, reversed arc would duplicate the
+    // leap and then snap the dog across the screen when the sprite returns.
+    const bite = action === 'bite'
     const returning = n >= length
+    if (bite && returning) return
     if (n >= length * 2 || (returning && signal.actor && g.row && !g.row(signal.actor))) return
-    const fraction = returning ? 2 - n / length : n / length
+    const t = n / length
+    const fraction = bite ? t * t : returning ? 2 - t : t
     const x = a.x + (b.x - a.x) * fraction,
       y = a.y + (b.y - a.y) * fraction
-    const height = 4 * (style.arc ?? 26) * fraction * (1 - fraction)
+    const arc = bite ? t : fraction
+    const height = 4 * (style.arc ?? 26) * arc * (1 - arc)
     c.fillStyle = '#040d1666'
     c.beginPath()
     c.ellipse(x, y, 6, 3, 0, 0, Math.PI * 2)

@@ -153,7 +153,9 @@ export function mobileArt(
     !yes(rule.fraidycat) &&
     !!poses.down &&
     !!poses.prone
-  style.walkRate = mobile ? infantryRate('walk') : 1 / Math.max(1, int(rule.walkrate, 1))
+  // DogSequence has six running frames for a roughly twelve-tick stride.
+  const run = mobile && data.sequence?.toLowerCase() === 'dogsequence'
+  style.walkRate = run ? 0.5 : mobile ? infantryRate('walk') : 1 / Math.max(1, int(rule.walkrate, 1))
   const idle = int(rule.idlerate, 0)
   style.idleRate = idle > 0 ? 1 / idle : 0
   for (const [pose, value] of Object.entries(poses)) {
@@ -164,7 +166,7 @@ export function mobileArt(
     if (size <= 0 || size > 512) continue
     // UnitClass uses a separate motion counter and a two-tick fire
     // strip (0x73C64B). Infantry have a timer per sequence.
-    const rate = mobile ? infantryRate(pose) : pose === 'walk' ? style.walkRate : 0.5
+    const rate = pose === 'walk' ? style.walkRate : mobile ? infantryRate(pose) : 0.5
     for (let n = 0; n < 8; n++) {
       // Direction 0 in the simulation points NE. SHP direction 0 points N,
       // with positive indices going counterclockwise.

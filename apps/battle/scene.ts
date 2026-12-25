@@ -989,7 +989,7 @@ export class Scene {
     const status = r.own?.status
     if (
       this.hover?.id === r.id ||
-      (r.own && selected && g.selected.size === 1) ||
+      (selected && g.selected.size === 1) ||
       status?.cargo ||
       status?.ammo ||
       status?.awaitingFunds ||
@@ -1001,7 +1001,7 @@ export class Scene {
   private caption(r: Row, x: number, y: number, w: number) {
     const { game: g, ctx: c } = this,
       d = g.catalog[r.type]!
-    if (this.hover?.id === r.id || (r.own && g.selected.has(r.id) && g.selected.size === 1)) {
+    if (this.hover?.id === r.id || (g.selected.has(r.id) && g.selected.size === 1)) {
       c.textAlign = 'center'
       c.font = 'bold 12px "Microsoft YaHei", sans-serif'
       c.lineWidth = 3
@@ -1013,15 +1013,26 @@ export class Scene {
     }
     const status = r.own?.status,
       meta = r.combat!
-    const n =
-      meta.passengers ||
-      (status?.cargo ? Math.ceil((status.cargo * 5) / Math.max(1, d.storage)) : 0) ||
-      status?.ammo ||
-      0
-    for (let k = 0; k < n; k++) {
+    // Occupied and empty pips share one scale. A large passenger can
+    // consume several slots even though it is a single actor.
+    const capacity =
+      d.occupants &&
+      (g.tag(r.type, 'garrison') ||
+        g.tag(r.type, 'transport') ||
+        g.tag(r.type, 'open') ||
+        g.tag(r.type, 'bio'))
+        ? d.occupants
+        : 0
+    const n = capacity
+      ? Math.min(capacity, status?.used ?? meta.occupiedSlots ?? meta.passengers)
+      : meta.passengers ||
+        (status?.cargo ? Math.ceil((status.cargo * 5) / Math.max(1, d.storage)) : 0) ||
+        status?.ammo ||
+        0
+    for (let k = 0; k < Math.max(n, capacity); k++) {
       c.fillStyle = '#0c141a'
       c.fillRect(x + k * 5, y + 5, 5, 5)
-      c.fillStyle = status?.cargo ? '#fed263' : '#9bd3ff'
+      c.fillStyle = k >= n ? '#485965' : status?.cargo ? '#fed263' : '#9bd3ff'
       c.fillRect(x + 1 + k * 5, y + 6, 3, 3)
     }
     if (status?.awaitingFunds || meta.disabled) {

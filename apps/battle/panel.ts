@@ -187,6 +187,8 @@ export class Panel {
             ),
         ),
       )
+      for (const option of select('seat').options)
+        option.style.color = option.value === '0' ? '' : g.colors[Number(option.value)]!
       select('seat').disabled = views.length === 1
       this.lastSeat = ''
     }
@@ -201,6 +203,7 @@ export class Panel {
       this.lastSeat = seat
       document.documentElement.style.setProperty('--accent', g.colors[g.player]!)
       select('seat').value = seat
+      select('seat').style.color = g.focus ? g.colors[g.focus]! : ''
       update('side', countryName(h.country))
     }
     const authority = [g.observer, g.match.ended, g.auto].join('/')
@@ -384,8 +387,11 @@ export class Panel {
           g.rules.units[a]!.cost - g.rules.units[b]!.cost ||
           (a < b ? -1 : a > b ? 1 : 0),
       )
+    const needsBarracks =
+      !types.length && g.tab === 1 && g.view.rows.some((r) => r.own && g.tag(r.type, 'yard'))
     const key = [
       g.tab,
+      needsBarracks,
       h.eliminated,
       ...h.spyTech,
       g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv')),
@@ -450,7 +456,7 @@ export class Panel {
             ? tr('选择基地车，按 D 展开')
             : [
                 tr('需要建造厂'),
-                tr('需要兵营'),
+                needsBarracks ? tr('需要兵营') : tr('需要建造厂'),
                 tr('需要兵营'),
                 tr('需要战车工厂或空指部'),
                 tr('需要船厂'),
@@ -862,7 +868,8 @@ export class Panel {
       if (d.storage && this.game.tag(r.type, 'miner')) detail += tr('  ·  矿 {0}/{1}', s.cargo, d.storage)
       else if (d.airWing) detail += tr('  ·  舰载机就绪 {0}/{1}', s.aircraftReady ?? 0, d.airWing.size)
       else if (d.ammo) detail += tr('  ·  弹药 {0}', s.ammo)
-      else if (d.occupants) detail += tr('  ·  搭载 {0}', r.combat!.passengers)
+      else if (d.occupants)
+        detail += tr('  ·  搭载 {0}', (s.used ?? r.combat!.passengers) + '/' + d.occupants)
       else if (d.power) detail += tr('  ·  电力 {0}', d.power)
       if (s.awaitingFunds) detail += tr('  等待维修资金')
       else if (s.repairing) detail += tr('  维修中')

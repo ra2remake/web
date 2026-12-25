@@ -26,6 +26,8 @@ export function tracks(c: CanvasRenderingContext2D, g: ActorView, s: Sprite, now
     wet = isWater(g, r)
   if (!wet && (def.group === 'infantry' || !g.sprites.actor(r.type)?.voxel)) return
   if (wet && def.group === 'infantry' && !g.sprites.actor(r.type)?.naval) return
+  const surface = 1 - (s.diveDepth ?? (r.combat.diving ? 1 : 0))
+  if (surface <= 0) return
   const since = now - (g.motion.get(r.id)?.moving ?? now)
   const interval = wet ? 6 : 5
   const offset = (r.id * 7 + now) % interval
@@ -35,7 +37,7 @@ export function tracks(c: CanvasRenderingContext2D, g: ActorView, s: Sprite, now
     const back = mount(s.heading, -85 - age * (wet ? 18 : 14), wet ? 0 : (i ? -1 : 1) * 46)
     const key = wet ? 'fx:wake' : 'fx:smokey'
     c.save()
-    c.globalAlpha *= wet ? 0.8 - age / 30 : 0.15 * (1 - age / 10)
+    c.globalAlpha *= wet ? surface * (0.8 - age / 30) : 0.15 * (1 - age / 10)
     g.sprites.scaled(
       c,
       key,
@@ -89,7 +91,8 @@ export function castShadow(
       style.projectile &&
       b.size(style.projectile) &&
       now >= shot.tick &&
-      now - shot.tick < 2 * flight
+      now - shot.tick <
+        (g.rules.strategy?.weapons[shot.signal.weapon]?.effect === 'bite' ? flight : 2 * flight)
     ) {
       s.launched = true
       return true
@@ -97,7 +100,8 @@ export function castShadow(
   }
   if (r.combat?.missile) return true
   const pose = (s.pose = mobilePose(g, s, now))
-  if (!s.air && b.actor(r.type)?.embeddedShadow) return true
+  if ((s.diveDepth ?? (r.combat?.diving ? 1 : 0)) > 0 || (!s.air && b.actor(r.type)?.embeddedShadow))
+    return true
   // The projected hull already contains the offset due to its shape.
   // A vehicle hoisted by a magnetron casts it directly beneath itself.
   const offset = r.combat?.lifted ? 0 : Math.min(18, s.lift * 0.13)
@@ -193,7 +197,11 @@ export function paintMobile(
     }
   }
   turret(c, g, s, now, x, y)
-  if (r.hp * 2 < r.maxHp && g.catalog[r.type]!.group !== 'infantry') {
+  if (
+    r.hp * 2 < r.maxHp &&
+    g.catalog[r.type]!.group !== 'infantry' &&
+    !(s.diveDepth ?? r.combat?.diving)
+  ) {
     b.draw(c, 'fx:smokey', x - 2, y - 11, 0, (now + r.id) / 2)
     if (r.hp * 4 < r.maxHp) b.draw(c, 'fx:fire01', x + 5, y - 8, 0, now + r.id)
   }
@@ -402,6 +410,7 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
     key = 'actor:' + r.type
   const x = Math.round(pos.x),
     y = Math.round(pos.y - s.lift)
+  const depth = s.diveDepth ?? (m.diving ? 1 : 0)
   const since = now - (g.motion.get(r.id)?.attached ?? 0)
   const struggle =
     m.attached === 'grapple'
@@ -416,7 +425,7 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
         b.draw(c, key + (damagedAt(g.rules, r) ? ':ruin' : ':wall') + wall, x, y, paintOwner(r)) ||
         b.draw(c, key, x, y, paintOwner(r))
     } else if (s.building) visible = paintBuilding(c, g, s, now, x, y)
-    else visible = paintMobile(c, g, s, now, x + struggle, y)
+    else visible = paintMobile(c, g, s, now, x + struggle, y + Math.round(depth * 5))
   }
   if (m.shield) b.tintActor(m.forceShield ? 'force' : 'iron', paint)
   else if (m.erasing || m.phasing) {
@@ -426,15 +435,23 @@ export function paintActor(c: CanvasRenderingContext2D, g: ActorView, s: Sprite,
     c.restore()
     b.draw(c, 'fx:sparkle', x, y - 7, 0, b.sample('fx:sparkle', now, 'loop'))
   } else if (m.berserk) b.tintActor('berserk', paint)
-  else if (m.diving) {
+  else if (depth > 0) {
     c.save()
-    c.globalAlpha *= 0.56
-    paint()
+    const alpha = c.globalAlpha
+    if (depth < 1) {
+      c.globalAlpha = alpha * (1 - depth)
+      paint()
+    }
+    c.globalAlpha = alpha * depth * 0.6
+    b.tintActor('submerged', paint)
     c.restore()
-    b.ellipse(c, x, y - 5, 22, 9, '#1f96b766')
   } else paint()
-  if (m.moving && !m.disabled && isWater(g, r) && !s.air)
+  if ((m.moving || depth > 0) && depth < 1 && !m.disabled && isWater(g, r) && !s.air) {
+    c.save()
+    c.globalAlpha *= 1 - depth
     b.draw(c, 'fx:ripple', x, y, 0, b.sample('fx:ripple', now, 'loop'))
+    c.restore()
+  }
   if (m.draining) b.draw(c, 'fx:drain', x, y - 14, 0, b.sample('fx:drain', now, 'loop'))
   if (m.attached === 'infestation') b.flush()
   if (m.attached === 'grapple') {

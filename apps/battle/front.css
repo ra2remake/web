@@ -1590,3 +1590,232 @@ dialog button:enabled:active {
     height: auto;
   }
 }
+
+/* Keep the display controls reachable before and during a match. */
+.displayModes {
+  display: flex;
+  gap: 5px;
+  flex: none;
+}
+#front .displayModes {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 3;
+}
+#front .displayModes button {
+  min-height: 36px;
+  padding: 5px 12px;
+  background: linear-gradient(#37424bfa, #101820fa);
+  color: #ffe38b;
+}
+.displayModes button[aria-pressed='true'] {
+  border-color: #e4bb53;
+}
+header .displayModes .fullscreen {
+  width: 34px;
+  min-width: 34px;
+  font-size: 0;
+}
+.fullscreen::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  width: 16px;
+  height: 14px;
+  border: 2px solid currentColor;
+  box-sizing: border-box;
+  clip-path: polygon(
+    0 0,
+    35% 0,
+    35% 100%,
+    0 100%,
+    0 65%,
+    100% 65%,
+    100% 100%,
+    65% 100%,
+    65% 0,
+    100% 0,
+    100% 35%,
+    0 35%
+  );
+}
+.fullscreen[aria-pressed='true']::before {
+  clip-path: none;
+  width: 12px;
+  height: 10px;
+  box-shadow:
+    3px -3px 0 -1px #263344,
+    3px -3px 0 currentColor;
+}
+#front .fullscreen::before {
+  margin-right: 7px;
+}
+#displayNotice {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  background: #0c1418f2;
+  padding: 10px 14px;
+  border: 1px solid #a99758;
+  color: #ffe38b;
+  z-index: 999;
+}
+
+/* Native fullscreen and device rotation need no transform. If the OS keeps
+   portrait orientation, rotate the layout and the dialog top layer separately. */
+html.sideways {
+  overflow: hidden;
+}
+.sideways body {
+  width: 100dvh;
+  height: 100dvw;
+  position: fixed;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transform: rotate(90deg) translateY(-100%);
+}
+.sideways dialog:modal {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  margin: 0;
+  transform: translate(-50%, -50%) rotate(90deg);
+  width: min(96dvh, 1140px);
+  max-width: 96dvh;
+  max-height: 96dvw;
+}
+.sideways #newGame {
+  max-height: calc(96dvw - 12px);
+}
+.sideways .cabinet {
+  width: 100%;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr) clamp(192px, 30dvh, 300px);
+  grid-template-rows: 1fr;
+}
+@media (any-pointer: coarse) {
+  header {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    min-width: 0;
+  }
+  header button,
+  header select {
+    flex: none;
+    min-height: 30px;
+  }
+  header #mapTitle,
+  header .divider,
+  #tip {
+    display: none;
+  }
+  #radar {
+    touch-action: none;
+  }
+}
+@media (any-pointer: coarse) and (max-aspect-ratio: 1/1) {
+  .sideways #cover {
+    object-fit: cover;
+  }
+  .sideways #front nav {
+    padding: 8px 14px;
+  }
+}
+@media (any-pointer: coarse) and (max-height: 540px), (any-pointer: coarse) and (max-width: 540px) {
+  #front nav {
+    padding: 8px 14px;
+  }
+  #front .speaker,
+  #front .vents,
+  #front .lamp {
+    display: none;
+  }
+  #front .menuButtons {
+    gap: 7px;
+  }
+  #front .launch {
+    aspect-ratio: auto;
+    height: 35px;
+    min-height: 35px;
+    font-size: 15px;
+    letter-spacing: 2px;
+  }
+  #front .editionTitle {
+    margin: 4px 0;
+  }
+  header {
+    gap: 3px;
+    padding: 3px 4px;
+  }
+  header button,
+  header select {
+    min-width: 32px;
+    padding: 2px 5px;
+  }
+  .displayModes {
+    gap: 3px;
+  }
+  #cash {
+    flex: 0 0 92px;
+    width: 92px;
+    font-size: 16px;
+  }
+  #fps {
+    font-size: 11px;
+  }
+  #clock,
+  #baseLine,
+  .rail,
+  #portrait,
+  #tabs kbd {
+    display: none;
+  }
+  aside {
+    width: 172px;
+    padding: 3px 4px;
+    gap: 3px;
+  }
+  #radarBox {
+    max-height: clamp(46px, 21dvmin, 96px);
+  }
+  #standby svg {
+    height: 30px;
+  }
+  #tabs button {
+    height: 27px;
+  }
+  #jobs {
+    max-height: 35px;
+  }
+  #catalog {
+    padding: 2px;
+  }
+  #newGame .consoleTitle,
+  #newGame .consoleEnd {
+    padding: 4px 8px;
+  }
+  #newGame .setupGrid {
+    grid-template-rows: max-content max-content;
+    grid-auto-rows: max-content;
+  }
+  #newGame .roster {
+    min-height: 180px;
+  }
+  #newGame #playersList {
+    max-height: 150px;
+  }
+  #newGame #versus {
+    padding: 5px 0;
+  }
+  #newGame #preview {
+    width: min(100%, 38dvmin, 164px);
+  }
+  #tabs button {
+    font-size: 11px;
+  }
+}

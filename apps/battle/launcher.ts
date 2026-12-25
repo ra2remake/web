@@ -6,6 +6,7 @@ import { SpriteLayer } from './sprite-layer.js'
 import { FrameClock, FrameCounter } from '@ra2remake/view/apps/render/pacing.js'
 import { mapTitle } from './captions.js'
 import { bindMarkup } from '../web/markup.js'
+import { displayModes } from './display.js'
 import { tr, setLanguage, language, isLanguage } from '@ra2remake/view/mods/language.js'
 import { buildWorld } from '../scene.js'
 import type { Recipe } from '../scene.js'
@@ -528,6 +529,7 @@ export async function boot() {
   if (isLanguage(requested)) profile.options.language = requested
   setLanguage(profile.options.language)
   const translatePage = bindMarkup(document)
+  const refreshDisplay = displayModes()
   const translateEditors = bindEditors()
   const maps = data.available ? ((await (await fetchLocal('/battle/maps')).json()) as Entry[]) : []
   function refresh(warning = '') {
@@ -578,6 +580,7 @@ export async function boot() {
     profile = next
     if (changed) {
       translatePage()
+      refreshDisplay()
       translateEditors()
       element('notifications').replaceChildren()
       if (query.has('lang')) {
