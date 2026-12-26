@@ -41,6 +41,7 @@ interface Draft {
 // Drafts are local to a human seat. In particular, selection is never the
 // authority for who receives a plan when Z is released.
 export class Drafts {
+  private touch = false
   active = false
   readonly orders = new Map<number, Draft>()
   private total = 0
@@ -48,11 +49,14 @@ export class Drafts {
     const hud = document.getElementById('planStatus')!
     hud.hidden = !this.active
     if (this.active)
-      hud.textContent = tr('规划指令　{0} 个单位 · {1} 步　松开 Z 执行', this.orders.size, this.total)
+      hud.textContent = this.touch
+        ? tr('规划中 · {0} 个单位 · {1} 步 · 再点规划模式执行', this.orders.size, this.total)
+        : tr('规划指令　{0} 个单位 · {1} 步　松开 Z 执行', this.orders.size, this.total)
   }
-  start(g: Client) {
+  start(g: Client, touch = false) {
     if (this.active || g.auto || g.observer || g.match.ended || g.budget.eliminated) return
     this.active = true
+    this.touch = touch
     globalSound(g, 'startplanningmode')
     this.status()
   }

@@ -60,6 +60,7 @@ export function toolName(tool: Tool) {
     sell: '出售',
     repair: '维修',
     advance: '攻击移动',
+    force: '强制攻击',
     rally: '集结',
     beacon: '信标',
     special: '武器',

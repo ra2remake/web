@@ -6,7 +6,7 @@ import { SpriteLayer } from './sprite-layer.js'
 import { FrameClock, FrameCounter } from '@ra2remake/view/apps/render/pacing.js'
 import { mapTitle } from './captions.js'
 import { bindMarkup } from '../web/markup.js'
-import { displayModes } from './display.js'
+import { displayModes, touchScreen } from './display.js'
 import { tr, setLanguage, language, isLanguage } from '@ra2remake/view/mods/language.js'
 import { buildWorld } from '../scene.js'
 import type { Recipe } from '../scene.js'
@@ -303,6 +303,7 @@ async function start(
       )
     else if (game.online) say(tr('联机对战 · 按回车键进行全场聊天'))
     else if (game.auto) say(tr('观战模式 · 可切换全图与玩家视野'))
+    else if (touchScreen().matches) say(tr('观察可拖动画面，指令可框选单位'))
     else say(tr('基地车已选中 · 按 D 展开基地'))
     panel.sync()
     scene.draw()
@@ -418,7 +419,7 @@ export function frame(at: number) {
     scene.draw(game.match.ended || game.paused ? 1 : fraction, true, aftermath)
     const fps = active.fps.rendered(at)
     if (fps !== undefined) element('fps').textContent = fps + ' FPS'
-    controls.cursor()
+    controls.update()
     if (game.match.ended && game.match.replay && !game.paused) {
       game.paused = true
       panel.sync()
@@ -508,7 +509,6 @@ function bindEditors() {
 }
 export async function boot() {
   let pending: ReturnType<typeof start> | undefined
-  const launch = (setup: Setup) => (pending = start(setup))
   const data = (await (await fetchLocal('/battle/manifest')).json()) as BattleCatalog
   const saved = readProfile(data)
   profile = saved.profile
@@ -529,7 +529,12 @@ export async function boot() {
   if (isLanguage(requested)) profile.options.language = requested
   setLanguage(profile.options.language)
   const translatePage = bindMarkup(document)
-  const refreshDisplay = displayModes()
+  const display = displayModes()
+  const launch = (...args: Parameters<typeof start>) => {
+    pending = start(...args)
+    display.enterBattle()
+    return pending
+  }
   const translateEditors = bindEditors()
   const maps = data.available ? ((await (await fetchLocal('/battle/maps')).json()) as Entry[]) : []
   function refresh(warning = '') {
@@ -560,12 +565,11 @@ export async function boot() {
     const colors = file.launch.colors.length
       ? [...file.launch.colors]
       : teamColors.slice(0, file.bots.length + 1)
-    pending = start(
+    await launch(
       { entry, plan, catalog, params, colors, media, auto: file.auto, seed: file.seed },
       undefined,
       file,
     )
-    await pending
   }
   archive = new LibraryPanel(
     () => (active ? { game: active.game, launch: active.launch, land: active.scene.land } : undefined),
@@ -580,7 +584,7 @@ export async function boot() {
     profile = next
     if (changed) {
       translatePage()
-      refreshDisplay()
+      display.refresh()
       translateEditors()
       element('notifications').replaceChildren()
       if (query.has('lang')) {
@@ -620,11 +624,10 @@ export async function boot() {
         const selected = session.selection(message, catalog)
         const media = new Media(data, selected.plan)
         selected.params.set('mods', media.ids.join(','))
-        pending = start({ ...selected, catalog, media, auto: false, seed: 0 }, undefined, undefined, {
+        await launch({ ...selected, catalog, media, auto: false, seed: 0 }, undefined, undefined, {
           session,
           start: message,
         })
-        await pending
       },
       exitOnline,
       openFile,

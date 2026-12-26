@@ -47,6 +47,7 @@ export type Tool =
   | 'sell'
   | 'repair'
   | 'advance'
+  | 'force'
   | 'rally'
   | 'beacon'
   | 'special'
@@ -260,6 +261,7 @@ export class Client {
         : [this.localPlayer]
   }
   tool: Tool = 'select'
+  blueprint: Point | undefined
   build = ''
   launcher = 0
   origin: Point | undefined
@@ -799,6 +801,7 @@ export class Client {
       )
   }
   cancel() {
+    this.blueprint = undefined
     this.tool = 'select'
     this.build = ''
     this.launcher = 0

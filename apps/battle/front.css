@@ -1697,7 +1697,141 @@ html.sideways {
   grid-template-columns: minmax(0, 1fr) clamp(192px, 30dvh, 300px);
   grid-template-rows: 1fr;
 }
+#touchModes,
+#touchOrders,
+#touchConfirm {
+  display: none;
+}
 @media (any-pointer: coarse) {
+  #screen {
+    --order-height: 44px;
+    --detail-height: 40px;
+  }
+  #screen:has(#touchOrders[hidden]) {
+    --order-height: 0px;
+  }
+  #field {
+    height: calc(100% - var(--detail-height) - var(--order-height));
+  }
+  #touchModes,
+  #touchOrders {
+    position: absolute;
+    display: flex;
+    z-index: 3;
+    gap: 4px;
+  }
+  #touchModes {
+    left: max(6px, env(safe-area-inset-left));
+    top: 0;
+    bottom: calc(var(--detail-height) + var(--order-height));
+    flex-direction: column;
+    justify-content: center;
+    pointer-events: none;
+  }
+  #touchModes button {
+    min-width: 46px;
+    padding: 4px;
+    pointer-events: auto;
+  }
+  #touchModes svg {
+    display: block;
+    margin: auto;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+  }
+  #touchModes button,
+  #touchOrders button,
+  #touchConfirm {
+    touch-action: manipulation;
+    min-height: 36px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  #touchModes [aria-pressed='true'],
+  #touchOrders [aria-pressed='true'],
+  #touchConfirm {
+    color: #fff2bc;
+    border-color: #e7be61;
+    background: linear-gradient(#615331, #382c16);
+    box-shadow: inset 0 0 0 1px #ffe28a42;
+  }
+  #touchOrders {
+    inset: auto 0 0;
+    height: var(--order-height);
+    padding: 3px 4px;
+    background: #101823;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  #touchOrders button {
+    flex: 1 0 auto;
+    padding: 3px 6px;
+    min-width: 42px;
+    touch-action: pan-x;
+  }
+  #touchConfirm {
+    display: block;
+    position: absolute;
+    z-index: 4;
+    min-width: 60px;
+    min-height: 40px;
+    background: linear-gradient(#28644a, #123e30);
+    border-color: #a9ffc7;
+    color: #d4ffdf;
+  }
+  #touchConfirm:disabled {
+    background: #5b2023;
+    border-color: #ff9380;
+    color: #ffd6ca;
+    opacity: 0.9;
+    filter: none;
+  }
+  #screen footer {
+    bottom: var(--order-height);
+    left: 0;
+    width: 100%;
+    max-width: none;
+    min-height: 0;
+    height: var(--detail-height);
+    gap: 6px;
+    padding: 2px 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    white-space: nowrap;
+  }
+  #screen footer #portrait,
+  #commands kbd,
+  #commands button.hasShortcut,
+  #screen footer .divider {
+    display: none;
+  }
+  #screen #detail {
+    flex-shrink: 0;
+  }
+  #commands button {
+    min-height: 32px;
+    align-content: center;
+  }
+  #condition {
+    margin-top: 0;
+  }
+  #squads {
+    left: 66px;
+    bottom: calc(5px + var(--detail-height) + var(--order-height));
+  }
+  #notifications {
+    left: 66px;
+    top: 5px;
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  #planStatus {
+    bottom: calc(5px + var(--detail-height) + var(--order-height));
+    font-size: 12px;
+    padding: 4px 7px;
+  }
   header {
     overflow-x: auto;
     overflow-y: hidden;

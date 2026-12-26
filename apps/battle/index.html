@@ -103,6 +103,32 @@
     <main>
       <section id="screen">
         <canvas id="field" tabindex="0" aria-label="战场"></canvas>
+        <div id="touchModes" role="group" aria-label="触屏模式">
+          <button id="touchObserve" aria-label="观察模式" title="单指拖动画面，双指缩放">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            观察
+          </button>
+          <button id="touchCommand" aria-label="指令模式" title="拖动框选，点击下令">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 5V3H9M15 3H20V8M3 11V17H7M10 9L21 14L16 16L14 21Z" />
+            </svg>
+            指令
+          </button>
+        </div>
+        <button id="touchConfirm" hidden>确认</button>
+        <div id="touchOrders" role="group" aria-label="战场快捷指令">
+          <button id="touchAdvance">移动攻击</button>
+          <button id="touchForce">强制攻击</button>
+          <button id="touchGuard">警戒</button>
+          <button id="touchScatter">分散</button>
+          <button id="touchAll">全选</button>
+          <button id="touchPlan">规划模式</button>
+          <button id="touchStop">停止</button>
+          <button id="touchCancel">取消</button>
+        </div>
         <div id="squads" aria-label="编队"></div>
         <form id="beaconForm" hidden>
           <input

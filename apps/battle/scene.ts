@@ -731,7 +731,8 @@ export class Scene {
       )
       c.stroke()
     }
-    if (at && g.tool === 'place' && g.build) this.preview(at)
+    const site = g.blueprint ?? at
+    if (site && g.tool === 'place' && g.build) this.preview(site)
     else if (at && g.tool === 'special') {
       const launcher = g.row(g.launcher)
       const ability = launcher && g.catalog[launcher.type]!.special

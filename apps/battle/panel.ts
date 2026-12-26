@@ -1,6 +1,7 @@
 import { mapTitle, warningText } from './captions.js'
 import { tr, language, localTable } from '@ra2remake/view/mods/language.js'
 import { announce } from './feedback.js'
+import { touchScreen } from './display.js'
 import { DisplayValue, Sweeps, stagedCost, sweep } from './hud.js'
 import { research, type Narrate } from './research.js'
 import {
@@ -57,6 +58,7 @@ function attribute(node: Element, name: string, value: string) {
   if (node.getAttribute(name) !== value) node.setAttribute(name, value)
 }
 export class Panel {
+  private readonly touch = touchScreen()
   leftShift = false
   leftCtrl = false
   private get batchSize() {
@@ -453,7 +455,9 @@ export class Panel {
         info.textContent = h.eliminated
           ? tr('玩家已被淘汰')
           : g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
-            ? tr('选择基地车，按 D 展开')
+            ? this.touch.matches
+              ? tr('选中基地车，点击部署')
+              : tr('选择基地车，按 D 展开')
             : [
                 tr('需要建造厂'),
                 needsBarracks ? tr('需要兵营') : tr('需要建造厂'),
@@ -741,6 +745,7 @@ export class Panel {
       sell: tr('点击己方建筑出售'),
       place: tr('选择建造位置'),
       advance: tr('选择攻击移动终点'),
+      force: tr('强制攻击'),
       rally: tr('指定集结点'),
       move: tr('指定移动位置'),
       beacon: tr('点击地图放置信标'),
@@ -763,7 +768,9 @@ export class Panel {
         ? tr('仅供观察 · 无法下令')
         : (hint[g.tool] ??
             (!r
-              ? tr('左键选择或下令 · 右键取消')
+              ? this.touch.matches
+                ? tr('观察可拖动画面，指令可框选单位')
+                : tr('左键选择或下令 · 右键取消')
               : rows.length > 1
                 ? tr('已编入临时小队')
                 : this.health(r))),
@@ -818,6 +825,7 @@ export class Panel {
       const control = make(text, exec, actions),
         note = document.createElement('kbd')
       note.textContent = key
+      if (['G', 'A', 'S', 'X', 'Esc'].includes(key)) control.classList.add('hasShortcut')
       control.append(note)
       control.classList.toggle('active', active)
     }

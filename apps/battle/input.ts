@@ -19,6 +19,7 @@ import type { Client } from './client.js'
 import type { Scene } from './scene.js'
 import { boxDrag } from './land.js'
 import { canvasPoint } from './display.js'
+import { TouchInput } from './touch.js'
 import type { Panel } from './panel.js'
 
 // Capture only after crossing the drag threshold. A stationary pointer
@@ -138,6 +139,7 @@ function guardGestures(canvas: HTMLCanvasElement, signal: AbortSignal) {
   )
 }
 export class Controls {
+  private readonly touch: TouchInput
   private readonly abort = new AbortController()
   private readonly keys = new Set<string>()
   private panning = false
@@ -158,6 +160,26 @@ export class Controls {
     const { canvas, land } = scene
     const opts = { signal: this.abort.signal }
     const at = (e: MouseEvent) => canvasPoint(canvas, e)
+    const finishPlan = () => {
+      const skipped = g.drafts.finish(
+        document.body.dataset.page === 'battle' && !document.querySelector('dialog[open]')
+          ? g
+          : undefined,
+      )
+      if (skipped) say(tr('目标已不可见，跳过 {0} 步规划指令', skipped), true)
+    }
+    this.touch = new TouchInput(
+      g,
+      scene,
+      opts.signal,
+      () => {
+        panel.sync()
+        this.update()
+      },
+      finishPlan,
+      (p) => this.place(p),
+    )
+    canvas.addEventListener('lostpointercapture', (e) => this.touch.cancel(e.pointerId), opts)
     let scroll: { at: Point; drag: boolean } | undefined
     const form = element<HTMLFormElement>('beaconForm'),
       message = element<HTMLInputElement>('beaconText')
@@ -222,8 +244,14 @@ export class Controls {
       'pointerdown',
       (e) => {
         if (!form.hidden) closeMarker()
-        canvas.focus()
+        canvas.focus({ preventScroll: true })
         e.preventDefault()
+        if (e.pointerType === 'touch') {
+          if (e.isTrusted) canvas.setPointerCapture(e.pointerId)
+          this.touch.down(e.pointerId, at(e))
+          return
+        }
+        g.blueprint = undefined
         if (e.button === 0 && g.tool === 'select') {
           const b = g.signals.hit(land, at(e))
           if (b) {
@@ -261,6 +289,7 @@ export class Controls {
     canvas.addEventListener(
       'pointermove',
       (e) => {
+        if (e.pointerType === 'touch') return this.touch.move(e.pointerId, at(e))
         const p = (scene.pointer = at(e))
         if (scroll && (scroll.drag || boxDrag(p, scroll.at))) {
           this.manualCamera()
@@ -289,7 +318,8 @@ export class Controls {
     )
     canvas.addEventListener(
       'pointercancel',
-      () => {
+      (e) => {
+        this.touch.cancel(e.pointerId)
         scene.drag = undefined
         this.pan = undefined
         scroll = undefined
@@ -314,11 +344,28 @@ export class Controls {
           this.cursor()
         }
         if (e.button === 1) this.pan = undefined
-        if (e.button !== 0 || !scene.drag) return
-        const up = at(e),
-          from = scene.drag,
-          box = boxDrag(up, from)
+        const up = at(e)
+        const touch = e.pointerType === 'touch'
+        const from = touch ? this.touch.up(e.pointerId, up) : scene.drag
+        if (e.button !== 0 || !from) return
+        const box = boxDrag(up, from)
         scene.drag = undefined
+        if (touch) {
+          g.signals.selected = 0
+          if (g.tool !== 'select') {
+            if (!box) this.order(up)
+            panel.sync()
+            this.cursor()
+            return
+          }
+          const marker = !box && g.signals.hit(land, from)
+          if (marker) {
+            g.signals.selected = marker.id
+            g.selected.clear()
+            panel.sync()
+            return
+          }
+        }
         const p = box ? up : from,
           hit = scene.pick(p)
         if (!box && (!e.shiftKey || e.ctrlKey)) {
@@ -402,6 +449,7 @@ export class Controls {
         if (
           !g.auto &&
           !g.observer &&
+          !(e.pointerType === 'touch' && this.touch.watching) &&
           !g.match.ended &&
           (g.owned.length || g.tool === 'special' || g.tool === 'beacon') &&
           g.tool !== 'place'
@@ -462,12 +510,7 @@ export class Controls {
         if (e.code === 'ShiftLeft') panel.leftShift = false
         if (e.code === 'ControlLeft') panel.leftCtrl = false
         if ((e.key.toLowerCase() === 'z' || e.code === 'KeyZ') && g.drafts.active) {
-          const skipped = g.drafts.finish(
-            document.body.dataset.page === 'battle' && !document.querySelector('dialog[open]')
-              ? g
-              : undefined,
-          )
-          if (skipped) say(tr('目标已不可见，跳过 {0} 步规划指令', skipped), true)
+          finishPlan()
           panel.sync()
         }
         this.keys.delete(e.key)
@@ -479,6 +522,7 @@ export class Controls {
       'blur',
       () => {
         this.keys.clear()
+        this.touch.reset()
         scroll = undefined
         this.panning = false
         if (g.drafts.active) {
@@ -488,8 +532,6 @@ export class Controls {
         panel.leftShift = false
         panel.leftCtrl = false
         this.ctrl = this.alt = this.shift = false
-        scene.pointer = undefined
-        scene.drag = undefined
         this.pan = undefined
       },
       opts,
@@ -497,8 +539,7 @@ export class Controls {
     window.addEventListener(
       'resize',
       () => {
-        scene.pointer = undefined
-        scene.drag = undefined
+        this.touch.reset()
         this.pan = undefined
         scroll = undefined
         this.panning = false
@@ -689,6 +730,7 @@ export class Controls {
   }
   // One resolver drives both the mouse sprite and left-click dispatch.
   private intent(p: Point, force: boolean, shift: boolean, alt: boolean, radarHit?: Row | null): string {
+    if (this.g.tool === 'force') force = true
     const { g, scene } = this,
       hit = radarHit === undefined ? scene.pick(p) : (radarHit ?? undefined),
       at = scene.land.pick(p)
@@ -795,6 +837,10 @@ export class Controls {
       ? 'move'
       : 'redirect'
   }
+  update() {
+    this.touch.sync()
+    this.cursor()
+  }
   cursor() {
     const { g, scene } = this,
       p = scene.pointer
@@ -834,7 +880,19 @@ export class Controls {
       this.lastCursor = css
     }
   }
+  private place(at: Point) {
+    const { g, scene } = this
+    const site = scene.site(at)
+    if (!site.valid) {
+      say(tr('需要靠近基地的平整空地'), true)
+      announce(g, 'cannotdeployhere')
+      return
+    }
+    g.send('build:place', { ...site.point, type: g.build })
+    g.cancel()
+  }
   private order(p: Point, force = false, action?: string, alt = false, radarHit?: Row | null) {
+    if (this.g.tool === 'force') force = true
     const { g, scene } = this,
       hit = radarHit === undefined ? scene.pick(p) : (radarHit ?? undefined),
       at = action === 'redirect' && hit ? { x: hit.x, y: hit.y } : scene.land.pick(p)
@@ -846,17 +904,7 @@ export class Controls {
       element<HTMLInputElement>('beaconText').focus()
       return
     }
-    if (g.tool === 'place') {
-      const site = scene.site(at)
-      if (!site.valid) {
-        say(tr('需要靠近基地的平整空地'), true)
-        announce(g, 'cannotdeployhere')
-        return
-      }
-      g.send('build:place', { ...site.point, type: g.build })
-      g.cancel()
-      return
-    }
+    if (g.tool === 'place') return this.place(at)
     if (g.tool === 'repair' || g.tool === 'sell') {
       if (hit?.own) {
         if (hit.combat?.construction?.reverse) return

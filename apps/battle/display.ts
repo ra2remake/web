@@ -9,10 +9,12 @@ export function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent) {
     : { x: event.clientX - box.left, y: event.clientY - box.top }
 }
 
+export const touchScreen = () => matchMedia('(any-pointer: coarse)')
+
 export function displayModes() {
   const root = document.documentElement
   const portrait = matchMedia('(orientation: portrait)')
-  const touch = matchMedia('(any-pointer: coarse)')
+  const touch = touchScreen()
   const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)')
   const orientation = screen.orientation as ScreenOrientation & {
     lock?: (mode: 'landscape') => Promise<void>
@@ -27,6 +29,7 @@ export function displayModes() {
   const full = () => !!(doc.fullscreenElement || doc.webkitFullscreenElement)
   let landscape = false
   let locked = false
+  let pendingEntry = false
   const notice = document.createElement('div')
   notice.id = 'displayNotice'
   notice.setAttribute('role', 'status')
@@ -34,6 +37,7 @@ export function displayModes() {
   document.body.append(notice)
   let dismiss = 0
   async function toggleFullscreen() {
+    pendingEntry = false
     try {
       if (full()) {
         await (doc.exitFullscreen ?? doc.webkitExitFullscreen!).call(doc)
@@ -57,6 +61,7 @@ export function displayModes() {
     expand.className = 'fullscreen'
     turn.type = expand.type = 'button'
     turn.onclick = () => {
+      pendingEntry = false
       landscape = !landscape
       refresh()
     }
@@ -102,6 +107,26 @@ export function displayModes() {
     fullscreenChanged,
   )
   for (const query of [portrait, touch, standalone]) query.addEventListener('change', refresh)
+  function enterBattle() {
+    if (!touch.matches) return
+    landscape = true
+    refresh()
+    if (full() || standalone.matches) return
+    // Network guests and direct links may start without transient activation.
+    // Wait for a real touch in that case, never re-enter after a manual exit.
+    pendingEntry = !!request && navigator.userActivation?.isActive === false
+    if (!pendingEntry) void toggleFullscreen()
+  }
+  document.addEventListener('pointerup', (e) => {
+    if (
+      !pendingEntry ||
+      document.body.dataset.page !== 'battle' ||
+      !(e.target instanceof Element) ||
+      !e.target.closest('#screen')
+    )
+      return
+    void toggleFullscreen()
+  })
   refresh()
-  return refresh
+  return { refresh, enterBattle }
 }
