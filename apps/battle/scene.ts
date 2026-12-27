@@ -34,10 +34,12 @@ import { Client, element } from './client.js'
 import { Land, diamond, distance, boxDrag } from './land.js'
 
 import { oreKey, wallMask } from '@ra2remake/view/apps/render/terrain.js'
+import type { Cover } from '@ra2remake/view/apps/render/relief.js'
 import { actorDepth, paintOwner } from '@ra2remake/view/apps/render/poses.js'
 export { wallMask }
 interface Draw {
   depth: number
+  cover?: Cover | undefined
   paint: () => void
 }
 export class Scene {
@@ -86,6 +88,25 @@ export class Scene {
     )
   }
   private picked: { point: Point; row: Row | undefined } | undefined
+  private readonly cutouts = new WeakMap<Cover, Path2D>()
+  private clip(cover: Cover, layer: SpriteLayer | undefined) {
+    // The accelerator composites into the same 2D context. Flush on
+    // both sides so a clipped actor cannot crop a later batch.
+    layer?.flush()
+    let path = this.cutouts.get(cover)
+    if (!path) {
+      path = new Path2D()
+      path.rect(cover.origin.x - 1024, cover.origin.y - 1024, 2048, 2048)
+      for (const { left, right, y } of cover.runs) path.rect(left, y, right - left, 1)
+      this.cutouts.set(cover, path)
+    }
+    this.ctx.save()
+    this.ctx.clip(path, 'evenodd')
+  }
+  private unclip(layer: SpriteLayer | undefined) {
+    layer?.flush()
+    this.ctx.restore()
+  }
   pick(point: Point) {
     const click = this.land.world(point)
     // The post-draw cursor usually asks for the hover just resolved.
@@ -101,13 +122,15 @@ export class Scene {
         const u = x / 60 + y / 30 + 0.5,
           v = y / 30 - x / 60 + 0.5
         if (score > 1.5 && u >= 0 && v >= 0 && u < def.width && v < def.height) {
+          if (this.land.cover(row, def.width, def.height, lift)?.hides(click)) continue
           best = row
           score = 1.5
         } else if (
           score > 2 &&
           Math.abs(x - 15 * (def.width - def.height)) < (def.width + def.height) * 10 &&
           y > -54 &&
-          y < 10
+          y < 10 &&
+          !this.land.cover(row, def.width, def.height, lift)?.hides(click)
         ) {
           best = row
           score = 2
@@ -116,7 +139,11 @@ export class Scene {
         const infantry = def.group === 'infantry'
         const at = { x: pos.x, y: pos.y - lift - (infantry ? 12 : 8) }
         const delta = distance(click, at) / (infantry ? 18 : air ? 34 : 29) ** 2
-        if (delta <= 1 && delta < score) {
+        if (
+          delta <= 1 &&
+          delta < score &&
+          !this.land.cover(row, def.width, def.height, lift)?.hides(click)
+        ) {
           best = row
           score = delta
         }
@@ -140,10 +167,13 @@ export class Scene {
     let selected: Point | undefined,
       depth = -Infinity
     for (const { sprite, pos } of this.land.visibleDecor) {
-      if (pos.y < depth || Math.abs(pos.x - click.x) > 96 || Math.abs(pos.y - click.y) > 160) continue
+      if (Math.abs(pos.x - click.x) > 96 || Math.abs(pos.y - click.y) > 160) continue
       const id = known(sprite.y * width + sprite.x)
       if (!id || !g.tag(id, 'tree')) continue
+      const order = pos.y + 15 * this.land.level(sprite)
       if (
+        order < depth ||
+        this.land.cover(sprite)?.hides(click) ||
         !g.ground.opaque(
           'decor:' + sprite.name + ':' + sprite.frame,
           click.x - Math.round(pos.x),
@@ -153,19 +183,29 @@ export class Scene {
       )
         continue
       selected = { x: sprite.x, y: sprite.y }
-      depth = pos.y
+      depth = order
     }
     for (const p of g.budget.scenery ?? []) {
       const pos = this.land.iso(p)
+      const order = pos.y + 15 * this.land.level(p)
       if (
-        pos.y >= depth &&
-        g.ground.opaque('mirage', click.x - Math.round(pos.x), click.y - Math.round(pos.y), this.tree(p))
+        order >= depth &&
+        g.ground.opaque(
+          'mirage',
+          click.x - Math.round(pos.x),
+          click.y - Math.round(pos.y),
+          this.tree(p),
+        ) &&
+        !this.land.cover(p)?.hides(click)
       ) {
         selected = { ...p }
-        depth = pos.y
+        depth = order
       }
     }
-    return selected ?? (known(cell.y * width + cell.x) ? cell : undefined)
+    return (
+      selected ??
+      (known(cell.y * width + cell.x) && !this.land.cover(cell)?.hides(click) ? cell : undefined)
+    )
   }
   box(a: Point, b: Point) {
     return this.roster
@@ -438,9 +478,13 @@ export class Scene {
           const elapsed = vent ? this.now - vent.tick : Infinity
           age = elapsed >= 0 && elapsed < 24 ? (elapsed * g.ground.size(key)) / 24 : 0
         }
+        const cover = land.cover(sprite)
+        if (cover) this.clip(cover, layer)
         g.ground.draw(c, key + ':shadow', pos.x, pos.y, 0, age)
+        if (cover) this.unclip(layer)
         queue.push({
-          depth: pos.y,
+          depth: pos.y + 15 * land.level(sprite),
+          cover,
           paint: () => {
             g.ground.draw(c, key, pos.x, pos.y, 0, age)
           },
@@ -448,9 +492,13 @@ export class Scene {
       }
       const tree = (cell: Point, pos: Point) => {
         const f = this.tree(cell)
+        const cover = land.cover(cell)
+        if (cover) this.clip(cover, layer)
         g.ground.draw(c, 'mirage:shadow', pos.x, pos.y, 0, f)
+        if (cover) this.unclip(layer)
         queue.push({
-          depth: pos.y,
+          depth: pos.y + 15 * land.level(cell),
+          cover,
           paint: () => {
             g.ground.draw(c, 'mirage', pos.x, pos.y, 0, f)
           },
@@ -468,10 +516,14 @@ export class Scene {
           const d = g.catalog[item.type]
           if (!d || !land.inView(pos)) continue
           const key = 'actor:' + item.type
+          const cover = land.cover(item, d.width, d.height)
+          if (cover) this.clip(cover, layer)
           g.sprites.draw(c, key + ':base', pos.x, pos.y)
           g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
+          if (cover) this.unclip(layer)
           queue.push({
-            depth: pos.y + (d.width + d.height - 2) * 9,
+            depth: pos.y + 15 * land.level(item) + (d.width + d.height - 2) * 9,
+            cover,
             paint: () => {
               if (item.hp > 128 || !g.sprites.draw(c, key + ':damaged', pos.x, pos.y))
                 g.sprites.draw(c, key, pos.x, pos.y)
@@ -485,10 +537,14 @@ export class Scene {
         if (!land.inView(pos)) continue
         const key = 'actor:' + memory.type,
           d = g.catalog[memory.type]!
+        const cover = land.cover(memory, d.width, d.height)
+        if (cover) this.clip(cover, layer)
         g.sprites.draw(c, key + ':base', pos.x, pos.y, memory.owner)
         g.sprites.draw(c, key + ':shadow', pos.x, pos.y)
+        if (cover) this.unclip(layer)
         queue.push({
-          depth: pos.y + (d.width + d.height - 2) * 9,
+          depth: pos.y + 15 * land.level(memory) + (d.width + d.height - 2) * 9,
+          cover,
           paint: () => {
             c.save()
             if (memory.seen) c.globalAlpha = 0.72
@@ -513,6 +569,24 @@ export class Scene {
         const disguise = r.own?.status?.disguise
         const visible = disguise ? { ...sprite, row: { ...r, ...disguise } } : sprite
         const highlight = g.selected.has(r.id) || this.hover?.id === r.id
+        let cover = land.cover(r, d.width, d.height)
+        // Most units beside a cliff never touch its projected edge.
+        // Avoid breaking an entire sprite batch for their empty margins.
+        const radius = d.group === 'infantry' ? 24 : d.group === 'naval' || air ? 80 : 46
+        if (
+          cover &&
+          !sprite.building &&
+          !cover.overlaps(pos.x - radius, pos.y - radius, 2 * radius, 2 * radius)
+        )
+          cover = undefined
+        const shadow =
+          cover &&
+          !sprite.building &&
+          !r.combat?.moving &&
+          !cover.overlaps(pos.x - radius, pos.y - 22, 2 * radius, 52)
+            ? undefined
+            : cover
+        if (shadow) this.clip(shadow, layer)
         if (!sprite.building) tracks(c, g, visible, this.now)
         if (sprite.building) {
           const tint = this.painted.get(r.id)
@@ -538,8 +612,10 @@ export class Scene {
           this.markers.shadow(c, pos.x + 4, pos.y + 2, d.group === 'infantry' ? 7 : air ? 19 : 17)
         }
         if (highlight && !sprite.building) this.indicator(sprite)
+        if (shadow) this.unclip(layer)
         queue.push({
-          depth: actorDepth(g, sprite, this.now),
+          depth: actorDepth(g, sprite, this.now) + 15 * land.level(r),
+          cover: air ? land.cover(r, d.width, d.height, sprite.lift) : cover,
           paint: () => this.actor(visible),
         })
       }
@@ -606,7 +682,7 @@ export class Scene {
         )
         if (overlay)
           queue.push({
-            depth: actorDepth(g, b, this.now) + 0.1,
+            depth: actorDepth(g, b, this.now) + 15 * land.level(b.row) + 0.1,
             paint: () => {
               layer?.flush()
               overlay()
@@ -614,7 +690,11 @@ export class Scene {
           })
       }
       queue.sort((a, b) => a.depth - b.depth)
-      for (const item of queue) item.paint()
+      for (const item of queue) {
+        if (item.cover) this.clip(item.cover, layer)
+        item.paint()
+        if (item.cover) this.unclip(layer)
+      }
       // Keep emission order when two launch rails overlap in projection.
       // The newest flame covers the spent smoke of the previous rocket.
       for (const plume of g.exhaust.items) {

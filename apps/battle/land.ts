@@ -2,6 +2,7 @@ import { coefficients, terrainColor, terrainStyle } from './environment.js'
 import type { Client } from './client.js'
 import type { Point } from '@ra2remake/engine/modules/tactics/api.js'
 import { mapBounds, Terrain, type Tile } from '@ra2remake/view/apps/render/terrain.js'
+import { Relief } from '@ra2remake/view/apps/render/relief.js'
 
 import { project, screen, world, pickCell } from '@ra2remake/view/apps/render/isometric.js'
 import { FogTerrain } from '@ra2remake/view/apps/render/fog.js'
@@ -44,6 +45,7 @@ export class Land {
   private readonly scanner: Radar
   private readonly minimap = document.createElement('canvas')
   readonly terrain: Terrain
+  private readonly relief: Relief
   readonly attached: { key: string; pos: Point; at: Point }[] = []
   get decor() {
     return this.terrain.decor
@@ -123,6 +125,7 @@ export class Land {
       ctx.fillStyle = color
       ctx.fillRect(p.x - 18, p.y - 16, 37, 33)
     })
+    this.relief = new Relief(game.rules.map, this.terrain, game.ground)
     this.shroud = new Shroud(
       new FogTerrain(game.rules.map.width, game.rules.map.height, surface, (k) => this.cellHeight(k)),
       game.ground,
@@ -147,6 +150,9 @@ export class Land {
   }
   level(p: Point) {
     return this.terrain.level(p, this.game.broken)
+  }
+  cover(p: Point, width = 1, height = 1, lift = 0) {
+    return this.relief.at(p, this.game.broken, width, height, lift)
   }
   private cellHeight(k: number) {
     return this.terrain.height(k, this.game.broken)
