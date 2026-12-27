@@ -12,7 +12,13 @@ import { caption, tr } from '@ra2remake/view/mods/language.js'
 import type { BattleCatalog } from '@ra2remake/view/apps/bridge.js'
 import type { OnlineLobby } from '@ra2remake/view/apps/online.js'
 import { colors } from './textures.js'
-import { lockedSeat, seatLimit, teamLimit } from '@ra2remake/engine/apps/lobby.js'
+import {
+  allowedController,
+  balanced,
+  lockedSeat,
+  seatLimit,
+  teamLimit,
+} from '@ra2remake/engine/apps/lobby.js'
 import { countryChoices, colorNames, type Lobby } from './lobby.js'
 import { button, element, input, select } from './client.js'
 
@@ -68,14 +74,18 @@ export class RoomPanel {
       defeated: select('defeatMode').value as Policies['defeated'],
       publicReplay: input('publicReplay').checked,
     }
+    const slots = Array.from(
+      { length: seatLimit(entry) },
+      (_, i) => entry.lobby?.seats?.[i]?.bot ?? 'open',
+    )
     return {
       name,
       enabled: launch.enabled,
       map: entry.hash,
       seed,
       colors,
-      seat: 1,
-      slots: Array(seatLimit(entry)).fill('open'),
+      seat: slots.indexOf('open') + 1,
+      slots,
       settings: { [mechanics.id]: launch.options },
       policies,
     }
@@ -150,6 +160,7 @@ export class RoomPanel {
       this.last = key
       this.pending = false
     }
+    this.lobby.showPreset(session.maps.get(room.launch.map.hash), own?.country)
     const confirming = room.phase === 'confirming'
     const lobby = room.phase === 'lobby'
     const editable = lobby && room.restored === undefined && !own?.ready
@@ -192,12 +203,21 @@ export class RoomPanel {
           ? ' · ' + tr('至少需要 {0} 个参战席位', this.session.minimumPlayers)
           : '')
     element('netRoom').classList.toggle('confirming', confirming)
+    if (
+      !balanced(
+        session.maps.get(room.launch.map.hash)?.lobby,
+        room.seats.filter((s) => s.user || s.bot).map((s) => s.player),
+      )
+    )
+      element('phaseHint').textContent += ' · ' + tr('双方参战席位数必须相等')
   }
   private seat(s: RoomSeat, room: Room, bots: Map<string, string>, manage: boolean, editable: boolean) {
     const row = document.createElement('div')
     const { session } = this
     const send = session.connection.send.bind(session.connection)
-    const lock = lockedSeat(session.maps.get(room.launch.map.hash)?.lobby?.seats?.[s.player - 1])
+    const lobby = session.maps.get(room.launch.map.hash)?.lobby
+    const rule = lobby?.seats?.[s.player - 1]
+    const lock = lockedSeat(rule)
     const mine = s.user === session.user
     const vacant = !s.user && !s.bot && !s.closed
     row.className = 'netSeat' + (mine ? ' mine' : '')
@@ -211,14 +231,16 @@ export class RoomPanel {
     index.style.color = s.color
     const controller: [string, string][] = []
     if (s.user) controller.push(['user', s.user + (s.user === room.host ? ' ★' : '')])
-    else controller.push(['open', tr('开放玩家')])
-    controller.push(['closed', tr('关闭席位')], ...bots)
+    else if (!rule?.bot) controller.push(['open', tr('开放玩家')])
+    if (!rule?.bot) controller.push(['closed', tr('关闭席位')])
+    for (const [id, label] of bots)
+      if (allowedController(lobby, s.player, id)) controller.push([id, label])
     const change = field(
       'controller',
       tr('席位 {0}', s.player),
       controller,
       s.user ? 'user' : (s.bot ?? (s.closed ? 'closed' : 'open')),
-      manage && !mine,
+      manage && !mine && !rule?.bot,
       (controller) => send({ type: 'slot', seat: s.player, controller }),
     )
     change.title = change.selectedOptions[0]?.text ?? ''
@@ -235,7 +257,7 @@ export class RoomPanel {
     const color = field(
       'color',
       tr('颜色'),
-      [...colors.slice(1).map((v, i): [string, string] => [v, colorNames[i + 1]!]), ['?', tr('随机')]],
+      [['?', tr('随机')], ...colors.slice(1).map((v, i): [string, string] => [v, colorNames[i + 1]!])],
       s.color,
       edit && lock.color === undefined,
       (color) => session.customize(s.player, { color }),

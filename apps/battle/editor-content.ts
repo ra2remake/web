@@ -84,11 +84,17 @@ function seatEditor(field: MapData['field'], bar: HTMLElement) {
   details.append(table, hint(tr('颜色和出生位置从 1 开始编号。队伍 0 表示不组队。')))
   bar.append(details)
   return (target: MapData['field']) => {
-    const policy: LobbyRules = {}
+    // Keep authored scenario restrictions outside the simple seat form.
+    const policy: LobbyRules = { ...rules }
+    delete policy.minPlayers
+    delete policy.maxPlayers
+    delete policy.disableBots
+    delete policy.seats
     if (min.value) policy.minPlayers = Number(min.value)
     if (max.value) policy.maxPlayers = Number(max.value)
     if (external.checked) policy.disableBots = true
-    const seats = rows.map(({ country, color, position, team }) => ({
+    const seats = rows.map(({ country, color, position, team }, i) => ({
+      ...(rules.seats?.[i]?.bot ? { bot: rules.seats[i]!.bot! } : {}),
       ...(country.value.trim() ? { country: country.value.trim().toLowerCase() } : {}),
       ...(color.value ? { color: Number(color.value) } : {}),
       ...(team.value ? { team: Number(team.value) } : {}),
@@ -166,6 +172,7 @@ function properties(s: Studio, desk: HTMLElement) {
       hint(tr('切换气候将按地形匹配新图块。缩小地图会裁剪边缘物件，可用撤销恢复。')),
     )
     const local = code({
+      ...(m.field.front ? { front: m.field.front } : {}),
       edits: m.field.edits ?? [],
       diplomacy: m.field.diplomacy ?? {},
       overrides: m.field.overrides ?? {},
@@ -226,6 +233,11 @@ function properties(s: Studio, desk: HTMLElement) {
         return false
       s.change((d) => {
         const a = d.map!
+        if (data.front === undefined) delete a.field.front
+        else {
+          check(record(data.front), 'INVALID_FRONT')
+          a.field.front = data.front as Fields
+        }
         Object.assign(a.field, {
           edits: data.edits,
           diplomacy: data.diplomacy,

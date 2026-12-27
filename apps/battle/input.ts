@@ -575,7 +575,7 @@ export class Controls {
   private home() {
     this.manualCamera()
     const g = this.g
-    const base = g.view.rows.find((r) => r.own && (g.tag(r.type, 'yard') || g.tag(r.type, 'mcv')))
+    const base = g.commandPost
     this.scene.land.focus(base ?? g.home)
     if (base) {
       g.selected.clear()

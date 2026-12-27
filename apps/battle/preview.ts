@@ -83,6 +83,8 @@ export class MapPreview {
             .filter(Boolean)
             .join(tr('和')),
         )
-      : tr('{0}点击编号更换玩家 1 的位置', data.width ? '' : tr('无预览图 · '))
+      : slots.length && slots.every((s) => s.disabled)
+        ? tr('出生位置由地图固定')
+        : tr('{0}点击编号更换玩家 1 的位置', data.width ? '' : tr('无预览图 · '))
   }
 }

@@ -32,26 +32,34 @@ export function matchNotes(
       lightLabel(game.data.landscape.lighting),
       game.online ? tr('联机对战') : tr('种子 {0}', seed),
     ].join(' · '),
-    [
-      tr('玩法 {0}', caption(game.data.modeLabel ?? params.get('mode') ?? '作战', 'mode')),
-      tr('桥梁不可摧毁 {0}', on(!!config.solidBridges)),
-      tr('桥梁不可维修 {0}', on(params.get('noHuts') === '1')),
-      tr('盟友基地旁建设 {0}', on(config.allyBase !== false)),
-      tr('禁止工程师潜入 {0}', on(!!config.multiEngineer)),
-      tr('建造厂开局 {0}', on(params.get('yardStart') === '1')),
-      tr('资金 {0}', config.credits),
-      tr('初始部队 {0}', game.data.troops ?? params.get('units')),
-      tr('科技 {0}', config.tech),
-      config.practice ? tr('练习模式（无胜负）') : tr('快速游戏 {0}', on(config.shortGame)),
-      tr('补给箱 {0}', on(config.crates)),
-      tr('战争迷雾 {0}', on(config.fogOfWar !== false)),
-      tr('地形已探索 {0}', on(!!config.explored)),
-      tr('基地重新部署 {0}', on(config.redeploy !== false)),
-      tr('常开雷达 {0}', on(!!config.alwaysRadar)),
-      tr('科技建筑无敌 {0}', on(!!config.invincibleTech)),
-      tr('自动维修 {0}', on(!!config.autoRepair)),
-      tr('超级武器 {0}', on(config.superweapons)),
-    ].join(' · '),
+    config.front
+      ? [
+          entry.lobby?.hint,
+          tr('资金 {0}', config.credits + (config.front.bonuses[game.budget.country]?.credits ?? 0)),
+          tr('战争迷雾 {0}', on(config.fogOfWar !== false)),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : [
+          tr('玩法 {0}', caption(game.data.modeLabel ?? params.get('mode') ?? '作战', 'mode')),
+          tr('桥梁不可摧毁 {0}', on(!!config.solidBridges)),
+          tr('桥梁不可维修 {0}', on(params.get('noHuts') === '1')),
+          tr('盟友基地旁建设 {0}', on(config.allyBase !== false)),
+          tr('禁止工程师潜入 {0}', on(!!config.multiEngineer)),
+          tr('建造厂开局 {0}', on(params.get('yardStart') === '1')),
+          tr('资金 {0}', config.credits),
+          tr('初始部队 {0}', game.data.troops ?? params.get('units')),
+          tr('科技 {0}', config.tech),
+          config.practice ? tr('练习模式（无胜负）') : tr('快速游戏 {0}', on(config.shortGame)),
+          tr('补给箱 {0}', on(config.crates)),
+          tr('战争迷雾 {0}', on(config.fogOfWar !== false)),
+          tr('地形已探索 {0}', on(!!config.explored)),
+          tr('基地重新部署 {0}', on(config.redeploy !== false)),
+          tr('常开雷达 {0}', on(!!config.alwaysRadar)),
+          tr('科技建筑无敌 {0}', on(!!config.invincibleTech)),
+          tr('自动维修 {0}', on(!!config.autoRepair)),
+          tr('超级武器 {0}', on(config.superweapons)),
+        ].join(' · '),
     ...match.players.map((id, i) => {
       const country = config.countries[id]!
       const automated = match.replay ? match.strategies[i] !== 'manual' : match.automated(id)

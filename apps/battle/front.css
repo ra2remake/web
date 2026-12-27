@@ -1254,6 +1254,15 @@ dialog button:enabled:active {
   color: var(--gold);
   line-height: 1.4;
 }
+.rules.preset label:has(input:not(#seed, #fogOfWar)) {
+  display: none;
+}
+#presetRules {
+  color: var(--gold);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-line;
+}
 .mapFilter #mode,
 .mapFilter #mapMod {
   flex: 1 1 44%;

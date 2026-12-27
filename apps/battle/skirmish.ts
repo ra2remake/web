@@ -1,4 +1,4 @@
-import { resolveSeats } from '@ra2remake/engine/apps/lobby.js'
+import { allowedController, resolveSeats } from '@ra2remake/engine/apps/lobby.js'
 import { defaultColors } from '@ra2remake/engine/apps/bridge.js'
 import { check, integer, record } from '@ra2remake/engine/packages/contracts/data.js'
 import { mapEnabled } from '@ra2remake/game/apps/maps.js'
@@ -91,7 +91,11 @@ export function previousGame(
     check(
       [colors, slots, teams, controllers].every((a) => a.length === countries.length) &&
         controllers.filter((id) => id === 'human').length <= 1 &&
-        controllers.every((id) => !id || id === 'human' || bots.some((b) => b.id === id)),
+        controllers.every(
+          (id, i) =>
+            allowedController(map.lobby, i + 1, id) &&
+            (!id || id === 'human' || bots.some((b) => b.id === id)),
+        ),
       'INVALID_SEATS',
     )
     const availableCountries = yr ? data.countries.yr : data.countries.ra2

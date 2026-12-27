@@ -1,5 +1,5 @@
 import { tr, localTable } from '@ra2remake/view/mods/language.js'
-import { button, element, countryName, input, select } from './client.js'
+import { button, clock, element, countryName, input, select } from './client.js'
 import type { Client } from './client.js'
 import type { Lane } from '@ra2remake/engine/modules/tactics/api.js'
 
@@ -38,15 +38,25 @@ export function research(game: Client, queue: (id: string, lane: Lane) => void, 
   const dialog = element<HTMLDialogElement>('tree'),
     list = element('treeList')
   let speaking: HTMLButtonElement | undefined
+  let displayed = ''
+  const key = () => game.player + '/' + game.budget.available.join(',')
   const stop = () => {
     if (speaking) narrate()
   }
   dialog.onclose = stop
   function refresh() {
     stop()
+    displayed = key()
     const data = game.budget,
       available = new Set(data.available)
-    const ids = [...new Set([...data.available, ...Object.keys(data.locked)])]
+    const front = game.rules.map.match?.front
+    const unlocks = new Map<string, number>()
+    for (const tier of front?.tiers ?? [])
+      for (const id of [...tier.units, ...(tier.exclusive[data.country] ?? [])])
+        if (!unlocks.has(id)) unlocks.set(id, tier.at)
+    const ids = front
+      ? [...unlocks.keys()]
+      : [...new Set([...data.available, ...Object.keys(data.locked)])]
     const word = (token: string) => tokens[token] ?? game.label(token)
     const term = search.value.trim().toLowerCase()
     const active = filter.value
@@ -57,23 +67,32 @@ export function research(game: Client, queue: (id: string, lane: Lane) => void, 
           return false
         if (active !== 'all' && active !== 'open' && active !== 'closed' && def.group !== active)
           return false
-        return (game.label(id) + ' ' + id + ' ' + def.requires.flat().map(word).join(' '))
+        return (game.label(id) + ' ' + id + ' ' + (front ? '' : def.requires.flat().map(word).join(' ')))
           .toLowerCase()
           .includes(term)
       })
       .sort(
         (a, b) =>
-          game.catalog[a]!.tech - game.catalog[b]!.tech ||
+          (unlocks.get(a) ?? game.catalog[a]!.tech) - (unlocks.get(b) ?? game.catalog[b]!.tech) ||
           game.rules.units[a]!.cost - game.rules.units[b]!.cost,
       )
     list.replaceChildren()
-    element('treeInfo').textContent = tr(
-      '{0} · 等级 {1} · 已解锁 {2} / {3}',
-      countryName(data.country),
-      game.rules.map.match!.tech,
-      available.size,
-      ids.length,
-    )
+    const bonus = front?.bonuses[data.country]
+    element('treeInfo').textContent = front
+      ? tr(
+          '{0} · 每秒 +${1} · 击杀赏金 {2}% · 开局奖励 ${3}',
+          countryName(data.country),
+          front.income + (bonus?.income ?? 0),
+          front.bounty + (bonus?.bounty ?? 0),
+          bonus?.credits ?? 0,
+        )
+      : tr(
+          '{0} · 等级 {1} · 已解锁 {2} / {3}',
+          countryName(data.country),
+          game.rules.map.match!.tech,
+          available.size,
+          ids.length,
+        )
     for (const id of rows) {
       const def = game.catalog[id]!,
         type = def.group as Lane,
@@ -121,12 +140,21 @@ export function research(game: Client, queue: (id: string, lane: Lane) => void, 
         }
         identity.append(play)
       }
-      const requirements = def.requires.map((f) => f.map(word).join(tr(' 或 '))).join(tr('、'))
-      const country = def.countries.map((k) => countryName(k)).join(tr('、'))
+      const at = unlocks.get(id) ?? 0
+      const requirements = front
+        ? at
+          ? tr('{0} 解锁', clock(at, game.rules.tickRate))
+          : tr('开局可用')
+        : def.requires.map((f) => f.map(word).join(tr(' 或 '))).join(tr('、'))
+      const country = front
+        ? front.tiers.some((t) => t.exclusive[data.country]?.includes(id))
+          ? countryName(data.country)
+          : ''
+        : def.countries.map((k) => countryName(k)).join(tr('、'))
       column(
         requirements || tr('无额外前置条件'),
         [
-          tr('等级 {0}', def.tech),
+          front ? '' : tr('等级 {0}', def.tech),
           '$' + price,
           def.power ? tr('电力 {0}{1}', def.power > 0 ? '+' : '', def.power) : '',
           country ? tr('限定 {0}', country) : '',
@@ -139,9 +167,11 @@ export function research(game: Client, queue: (id: string, lane: Lane) => void, 
       state.disabled = !open || data.eliminated
       state.textContent = open
         ? tr('加入生产')
-        : reason.startsWith('REQUIRES ')
-          ? tr('需要 {0}', reason.slice(9).split('|').map(word).join(tr(' 或 ')))
-          : (reasons[reason] ?? reason)
+        : front && game.time <= at
+          ? tr('尚未解锁')
+          : reason.startsWith('REQUIRES ')
+            ? tr('需要 {0}', reason.slice(9).split('|').map(word).join(tr(' 或 ')))
+            : (reasons[reason] ?? reason)
       state.onclick = () => {
         dialog.close()
         queue(id, type)
@@ -161,4 +191,12 @@ export function research(game: Client, queue: (id: string, lane: Lane) => void, 
   }
   search.oninput = refresh
   filter.onchange = refresh
+  // Online time keeps advancing while the tree is open.
+  return () => {
+    if (dialog.open && game.rules.map.match?.front && displayed !== key()) {
+      const top = list.scrollTop
+      refresh()
+      list.scrollTop = top
+    }
+  }
 }

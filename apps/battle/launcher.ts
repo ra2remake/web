@@ -303,6 +303,7 @@ async function start(
       )
     else if (game.online) say(tr('联机对战 · 按回车键进行全场聊天'))
     else if (game.auto) say(tr('观战模式 · 可切换全图与玩家视野'))
+    else if (game.rules.map.match?.front) say(tr('请在步兵或载具页生产部队，按 O 查看解锁时间'))
     else if (touchScreen().matches) say(tr('观察可拖动画面，指令可框选单位'))
     else say(tr('基地车已选中 · 按 D 展开基地'))
     panel.sync()

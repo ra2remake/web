@@ -1,4 +1,10 @@
-import { resolveSeats, seatLimit, teamLimit } from '@ra2remake/engine/apps/lobby.js'
+import {
+  allowedController,
+  balanced,
+  resolveSeats,
+  seatLimit,
+  teamLimit,
+} from '@ra2remake/engine/apps/lobby.js'
 import { rememberGame, previousGame } from './skirmish.js'
 import type { Room } from '@ra2remake/client/index.js'
 import { networkMap } from '@ra2remake/view/apps/online.js'
@@ -505,6 +511,10 @@ export class Lobby {
       entry?.lobby?.disableBots,
     )
     this.edition()
+    const preset = !!entry?.lobby?.preset
+    input('money').closest('.rules')!.classList.toggle('preset', preset)
+    element('presetRules').hidden = !preset
+    this.showPreset(entry)
     element('summary').title = entry ? tr('地图 SHA-256 {0}', entry.hash) : ''
 
     element('modeHint').textContent = ''
@@ -534,6 +544,7 @@ export class Lobby {
     const mode = (select('mode').value || supported(entry, this.modes)[0]) as MatchMode
     const info = this.modes[mode]!
     element('modeHint').textContent = tr('本局 · {0}　{1}', info.label, info.hint)
+    if (entry.lobby?.hint) element('modeHint').textContent = entry.lobby.hint
     const crates = input('crates')
     if (info.crateRate && !crates.disabled) {
       crates.dataset.previous = String(crates.checked)
@@ -555,13 +566,14 @@ export class Lobby {
       element('error').textContent = tr('地图至少需要 {0} 名玩家，当前没有可用的 BOT。', minimum)
     }
     const previous = Math.max(minimum, Math.min(max, Number(count.value) || 2))
-    count.replaceChildren(
-      ...Array.from(
-        { length: max - minimum + 1 },
-        (_, i) => new Option(String(i + minimum), String(i + minimum)),
+    const sizes = Array.from({ length: max - minimum + 1 }, (_, i) => i + minimum).filter((n) =>
+      balanced(
+        entry.lobby,
+        Array.from({ length: n }, (_, i) => i + 1),
       ),
     )
-    count.value = String(previous)
+    count.replaceChildren(...sizes.map((n) => new Option(String(n), String(n))))
+    if (sizes.length) count.value = String(sizes.find((n) => n >= previous) ?? sizes.at(-1))
     this.players()
   }
 
@@ -569,46 +581,47 @@ export class Lobby {
     const box = element('playersList'),
       entry = this.lookup.get(this.list.value),
       total = entry?.players ?? 2
-    const choices = Object.keys(this.countries)
+    const previousChoices = (key: string) => controls(key).map((el) => (el.disabled ? '?' : el.value))
     const prev = {
-      countries: values('country'),
-      slots: values('slot'),
-      teams: values('team'),
-      colors: values('color'),
+      countries: previousChoices('country'),
+      slots: previousChoices('slot'),
+      teams: previousChoices('team'),
+      colors: previousChoices('color'),
       controllers: values('controller'),
     }
     const active = Number(select('players').value)
     // Show empty seats on maps with fixed roles. Taking a different role
     // should not require adding bots to fill the intervening seats.
-    const count = !this.network && active && entry?.lobby?.seats?.length ? seatLimit(entry) : active
+    const count =
+      !this.network && active && entry?.lobby?.seats?.length && !entry.lobby.balancedTeams
+        ? seatLimit(entry)
+        : active
+    const fixed = entry?.lobby?.seats?.slice(0, count) ?? []
+    const firstOpen = Array.from({ length: count }, (_, i) => i).find((i) => !fixed[i]?.bot) ?? -1
     const before = saved ?? prev.controllers
     const oldHuman = before.indexOf('human')
     const human =
-      oldHuman >= 0 && oldHuman < count
+      oldHuman >= 0 && oldHuman < count && !fixed[oldHuman]?.bot
         ? oldHuman
         : !this.bots.length || oldHuman >= 0 || (!this.initialAuto && (!before.length || !!saved))
-          ? 0
+          ? firstOpen
           : -1
     const taken = new Set<number>()
+    fixed.forEach((s, i) => {
+      if (s.bot) taken.add(i)
+    })
     if (human >= 0) taken.add(human)
     for (const preferExisting of [true, false])
       for (let i = 0; i < count && taken.size < active; i++)
         if (!preferExisting || before[i]) taken.add(i)
     box.replaceChildren()
+    const help = element('seatHelp').querySelector('span')!
+    help.textContent = entry?.lobby?.balancedTeams
+      ? tr('固定基地 · 选择指挥官席位加入，双方人数必须相等。')
+      : tr('点击编号换席。同队共享视野。已用的位置或颜色可交换。')
     element('seatHelp').hidden = active >= 6 && active === total
     button('addSeat').hidden =
       (!this.network && !this.bots.length) || active >= (entry ? seatLimit(entry) : total)
-    const defaults = [
-      'americans',
-      'russians',
-      'yuricountry',
-      'british',
-      'arabs',
-      'french',
-      'germans',
-      'alliance',
-    ]
-    const fixed = entry?.lobby?.seats?.slice(0, count) ?? []
     const bad = entry?.problemSlot
     const positions = Array.from({ length: total }, (_, i) => String(i)).filter(
       (n) =>
@@ -619,9 +632,8 @@ export class Lobby {
       .map((_, i) => String(i + 1))
       .filter((n) => !fixed.some((s) => s.color === Number(n)))
     const unique = (pool: string[], preferred?: string) => {
-      if (preferred === '?') return preferred
       const index = preferred ? pool.indexOf(preferred) : -1
-      return pool.splice(Math.max(0, index), 1)[0]!
+      return index < 0 ? '?' : pool.splice(index, 1)[0]!
     }
     function field(cls: string, n: number, aria: string) {
       const select = document.createElement('select')
@@ -636,14 +648,16 @@ export class Lobby {
       const index = document.createElement('button')
       index.type = 'button'
       index.title = tr('加入此席')
-      index.disabled = !!this.network
+      index.disabled = !!this.network || !!rule.bot
       index.className = 'number'
       index.textContent = String(i + 1)
       const controller = field('controller', i, tr('控制方式'))
       if (i === 0) controller.id = 'auto'
-      controller.add(new Option(tr('玩家'), 'human'))
-      for (const bot of this.bots) controller.add(new Option(caption(bot.label, bot.id), bot.id))
-      controller.title = this.bots
+      const bots = this.bots.filter((bot) => allowedController(entry?.lobby, i + 1, bot.id))
+      if (!rule.bot) controller.add(new Option(tr('玩家'), 'human'))
+      controller.disabled = !!rule.bot
+      for (const bot of bots) controller.add(new Option(caption(bot.label, bot.id), bot.id))
+      controller.title = bots
         .map((bot) =>
           [caption(bot.label, bot.id), bot.hint && caption(bot.hint, bot.id)].filter(Boolean).join(' · '),
         )
@@ -659,7 +673,7 @@ export class Lobby {
           ? 'human'
           : !taken.has(i)
             ? ''
-            : (this.bots.find((bot) => bot.id === prior)?.id ?? this.bots[0]?.id ?? 'human')
+            : (bots.find((bot) => bot.id === prior)?.id ?? bots[0]?.id ?? 'human')
       controller.dataset.before = controller.value
       const join = () => {
         if (controller.dataset.before === 'human' && controller.value === 'human') return
@@ -667,7 +681,7 @@ export class Lobby {
         const outgoing =
           fields.find((el) => el !== controller && el.value === 'human') ??
           (controller.dataset.before === ''
-            ? fields.find((el) => el !== controller && el.value)
+            ? fields.find((el) => el !== controller && !el.disabled && el.value)
             : undefined)
         if (outgoing) outgoing.value = outgoing.dataset.before = controller.dataset.before!
         controller.value = controller.dataset.before = 'human'
@@ -690,10 +704,8 @@ export class Lobby {
       }
       nation.append(flag, country)
       for (const [id, label] of countryChoices(this.countries)) country.add(new Option(label, id))
-      const first = initial?.[i] ?? prev.countries[i] ?? defaults[i]!
-      country.value = Array.from(country.options).some((o) => o.value === first)
-        ? first
-        : choices[i % choices.length]!
+      const first = initial?.[i] ?? prev.countries[i] ?? '?'
+      country.value = Array.from(country.options).some((o) => o.value === first) ? first : '?'
       if (rule.country) {
         country.value = rule.country
         country.disabled = true
@@ -705,17 +717,17 @@ export class Lobby {
       const color = field('color', i, tr('颜色')),
         team = field('team', i, tr('队伍')),
         slot = field('slot', i, tr('位置'))
+      for (const field of [team, slot, color]) field.add(new Option(tr('随机'), '?'))
       for (let j = 1; j < colors.length; j++) {
         const opt = new Option(colorNames[j], String(j))
         opt.style.color = colors[j]!
         color.add(opt)
       }
-      for (const field of [team, slot, color]) field.add(new Option(tr('随机'), '?'))
       color.value = rule.color ? String(rule.color) : unique(free, prev.colors[i])
       color.disabled = !!rule.color
       team.add(new Option(tr('无'), '0'))
       for (let n = 1; n <= teamLimit; n++) team.add(new Option(tr('{0} 队', n), String(n)))
-      team.value = rule.team !== undefined ? String(rule.team) : (prev.teams[i] ?? '0')
+      team.value = rule.team !== undefined ? String(rule.team) : (prev.teams[i] ?? '?')
       team.disabled = rule.team !== undefined
       for (let n = 0; n < total; n++) slot.add(new Option(String(n + 1), String(n)))
       slot.value = rule.position ? String(rule.position - 1) : unique(positions, prev.slots[i])
@@ -794,8 +806,24 @@ export class Lobby {
         ? tr('遭遇战 · 练习模式（无胜负）')
         : tr('遭遇战')
   }
+  showPreset(entry?: Entry, country?: string) {
+    const hints = entry?.lobby?.countryHints
+    element('presetRules').textContent = entry?.lobby?.preset
+      ? [
+          tr('本图使用独立的经济和科技规则。'),
+          hints && (hints[country ?? ''] ?? tr('选择国家可查看加成与特色兵种。')),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : ''
+  }
   private refresh() {
     this.practiceHint()
+    if (!this.network)
+      this.showPreset(
+        this.lookup.get(this.list.value),
+        values('country')[values('controller').indexOf('human')],
+      )
     for (const controller of controls('controller')) {
       controller.parentElement!.classList.toggle('vacant', !controller.value)
       for (const opt of controller.options)
@@ -840,22 +868,19 @@ export class Lobby {
     let seats
     try {
       const countries = values('country')
-      seats = resolveSeats(
-        ids.map((id) => {
-          const i = id - 1,
-            country = countries[i]!
-          return {
-            country,
-            position: positions[i] === '?' ? -1 : Number(positions[i]),
-            color: tints[i] === '?' ? '?' : colors[Number(tints[i])]!,
-            team: alliances[i] === '?' ? -1 : Number(alliances[i]),
-          }
-        }),
-        entry,
-        this.countries,
-        input('seed').valueAsNumber,
-        ids,
-      )
+      const choices = ids.map((id) => {
+        const i = id - 1,
+          country = countries[i]!
+        return {
+          country,
+          position: positions[i] === '?' ? -1 : Number(positions[i]),
+          color: tints[i] === '?' ? '?' : colors[Number(tints[i])]!,
+          team: alliances[i] === '?' ? -1 : Number(alliances[i]),
+        }
+      })
+      seats = this.network
+        ? choices
+        : resolveSeats(choices, entry, this.countries, input('seed').valueAsNumber, ids)
     } catch (error) {
       element('error').textContent = String(error)
       return null

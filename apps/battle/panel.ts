@@ -76,11 +76,12 @@ export class Panel {
   private jobs = ''
   private tabs: HTMLButtonElement[] = []
   private icons = new Map<string, HTMLButtonElement>()
+  private readonly refreshResearch: () => void
   constructor(
     readonly game: Client,
     narrate: Narrate,
   ) {
-    research(
+    this.refreshResearch = research(
       game,
       (id, lane) => {
         game.tab = groups.findIndex((group) => group.includes(lane))
@@ -169,6 +170,7 @@ export class Panel {
   sync() {
     const g = this.game,
       h = g.budget
+    this.refreshResearch()
     const views = g.perspectives
     if (this.views !== views.join()) {
       this.views = views.join()
@@ -293,6 +295,21 @@ export class Panel {
         ready: left <= 0 && !paused,
       }
     })
+    const front = g.rules.map.match?.front
+    if (front && !g.match.ended) {
+      const next = front.tiers.find((tier) => tier.at >= g.time)
+      const delta = Math.max(0, g.time - front.firstWave)
+      const wave = front.firstWave + Math.ceil(delta / front.period) * front.period
+      const timer = (label: string, until: number) =>
+        face.push({
+          owner: g.player,
+          text: label + '  ' + clock(Math.max(0, until - g.time), g.rules.tickRate, true),
+          value: 0,
+          ready: false,
+        })
+      timer(tr('下波援军'), wave)
+      if (next && next.at > 0) timer(tr('科技解锁'), next.at)
+    }
     for (const { owner, until } of g.budget.outages ?? [])
       face.push({
         owner,
@@ -454,18 +471,20 @@ export class Panel {
         info.className = 'empty'
         info.textContent = h.eliminated
           ? tr('玩家已被淘汰')
-          : g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
-            ? this.touch.matches
-              ? tr('选中基地车，点击部署')
-              : tr('选择基地车，按 D 展开')
-            : [
-                tr('需要建造厂'),
-                needsBarracks ? tr('需要兵营') : tr('需要建造厂'),
-                tr('需要兵营'),
-                tr('需要战车工厂或空指部'),
-                tr('需要船厂'),
-                tr('需要特殊武器建筑'),
-              ][g.tab]!
+          : g.rules.map.match?.front
+            ? tr('请在步兵或载具页生产部队')
+            : g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
+              ? this.touch.matches
+                ? tr('选中基地车，点击部署')
+                : tr('选择基地车，按 D 展开')
+              : [
+                  tr('需要建造厂'),
+                  needsBarracks ? tr('需要兵营') : tr('需要建造厂'),
+                  tr('需要兵营'),
+                  tr('需要战车工厂或空指部'),
+                  tr('需要船厂'),
+                  tr('需要特殊武器建筑'),
+                ][g.tab]!
         grid.append(info)
       }
     }

@@ -295,6 +295,7 @@ export class Client {
       this.match.players.find((id) => !this.match.automated(id)) ?? this.match.players[0]!
     this.player = online?.start.player ?? this.localPlayer
     this.rules = this.match.rules
+    if (this.rules.map.match?.front) this.tab = 2
     this.signals = new FieldSignals(this)
     this.labels = this.match.labels
     this.publicMap = this.match.terrain
@@ -422,6 +423,13 @@ export class Client {
   get home() {
     return this.rules.map.match!.starts[this.player - 1]!
   }
+  get commandPost() {
+    return this.view.rows.find(
+      (r) =>
+        r.own &&
+        (this.tag(r.type, 'mcv') || this.tag(r.type, 'yard') || this.tag(r.type, 'command-post')),
+    )
+  }
   get choices() {
     return this.selected.resolve(this.view.rows, this.current).choices
   }
@@ -475,9 +483,7 @@ export class Client {
     for (const row of this.view.rows) this.arrivals.set(row.id, -1000)
     this.previousLow = this.budget.low
     this.update(true)
-    const lead = this.view.rows.find(
-      (r) => r.own && (this.tag(r.type, 'mcv') || this.tag(r.type, 'yard')),
-    )
+    const lead = this.commandPost
     if (lead) this.selected.add(lead.id)
     this.unsubscribe = output.subscribe(['events'], (message) => {
       if (message.kind !== 'events') return
