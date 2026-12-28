@@ -561,12 +561,17 @@ export class Scene {
           d = g.catalog[r.type]!,
           key = 'actor:' + r.type
         if ((r.combat?.packingUntil ?? 0) > this.now) continue
-        if (r.combat?.camouflaged && g.ground.exists('mirage') && (this.now + 17 * r.id) % 120 < 36) {
+        if (
+          !g.observer &&
+          r.combat?.camouflaged &&
+          g.ground.exists('mirage') &&
+          (this.now + 17 * r.id) % 120 < 36
+        ) {
           tree(r, pos)
           if (g.selected.has(r.id) || this.hover?.id === r.id) this.indicator(sprite)
           continue
         }
-        const disguise = r.own?.status?.disguise
+        const disguise = g.observer ? undefined : r.own?.status?.disguise
         const visible = disguise ? { ...sprite, row: { ...r, ...disguise } } : sprite
         const highlight = g.selected.has(r.id) || this.hover?.id === r.id
         let cover = land.cover(r, d.width, d.height)
@@ -941,13 +946,15 @@ export class Scene {
       { pos: p, row: r } = s
     const d = g.catalog[r.type]!,
       color =
-        r.owner === g.player
-          ? '#79ff65'
-          : allied(g.rules, r.owner, g.player)
-            ? '#68e7ff'
-            : r.owner
-              ? '#fa5652'
-              : '#fede7e'
+        !g.focus && r.owner
+          ? g.colors[r.owner]!
+          : r.owner === g.player
+            ? '#79ff65'
+            : allied(g.rules, r.owner, g.player)
+              ? '#68e7ff'
+              : r.owner
+                ? '#fa5652'
+                : '#fede7e'
     if (s.building) {
       this.game.sprites.flush()
       c.lineWidth = 1.6
@@ -1067,13 +1074,13 @@ export class Scene {
       const flash = g.time - (r.combat.healedAt ?? -100) < 10
       this.markers.care(c, x - 10, y + h / 2, r.combat.care, flash)
     }
-    const status = r.own?.status
+    const status = r.own?.status ?? r.combat?.inspection
     if (
       this.hover?.id === r.id ||
       (selected && g.selected.size === 1) ||
       status?.cargo ||
       status?.ammo ||
-      status?.awaitingFunds ||
+      r.own?.status?.awaitingFunds ||
       r.combat?.passengers ||
       r.combat?.disabled
     )
@@ -1088,11 +1095,16 @@ export class Scene {
       c.lineWidth = 3
       c.strokeStyle = '#080b10'
       c.fillStyle = '#f4f3db'
-      const name = g.label(r.type)
+      const disguise = r.own?.status?.disguise ?? r.combat?.inspection?.disguise
+      let name = g.label(r.type)
+      if (g.observer) {
+        if (disguise) name += tr('  伪装为 {0}', g.label(disguise.type))
+        else if (r.combat?.camouflaged) name += tr('  伪装中')
+      }
       c.strokeText(name, x + w / 2, y - 6)
       c.fillText(name, x + w / 2, y - 6)
     }
-    const status = r.own?.status,
+    const status = r.own?.status ?? r.combat?.inspection,
       meta = r.combat!
     // Occupied and empty pips share one scale. A large passenger can
     // consume several slots even though it is a single actor.
@@ -1116,7 +1128,7 @@ export class Scene {
       c.fillStyle = k >= n ? '#485965' : status?.cargo ? '#fed263' : '#9bd3ff'
       c.fillRect(x + 1 + k * 5, y + 6, 3, 3)
     }
-    if (status?.awaitingFunds || meta.disabled) {
+    if (r.own?.status?.awaitingFunds || meta.disabled) {
       c.fillStyle = '#ffe488'
       c.font = 'bold 14px sans-serif'
       c.textAlign = 'left'

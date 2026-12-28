@@ -3,6 +3,7 @@ import { seatView, defeatViews } from '@ra2remake/view/apps/seat.js'
 import { Selection } from '@ra2remake/view/apps/render/selection.js'
 import type { LocalNames } from '@ra2remake/view/apps/bridge.js'
 import { FieldSignals, scatterOrders } from './field-commands.js'
+import { RadarAlerts } from './radar.js'
 import { tr, caption, resolveText, localTable } from '@ra2remake/view/mods/language.js'
 import { Drafts } from './plans.js'
 import { Exhaust, trimEffects, type Effect } from './effect-history.js'
@@ -157,6 +158,7 @@ export function clock(ticks: number, tickRate: number, countdown = false) {
 }
 export class Client {
   readonly signals: FieldSignals
+  readonly alerts = new RadarAlerts()
   scatter() {
     if (this.auto || this.match.ended) return
     const moves = scatterOrders(this)
@@ -253,12 +255,10 @@ export class Client {
   private defeatMode: 'all' | 'team' = 'team'
   get perspectives(): readonly number[] {
     if (this.online) return this.online.grant.choices
-    if (this.spectating) return [0, ...this.match.players]
+    if (this.spectating || this.match.replay) return [0, ...this.match.players]
     return this.defeated
       ? defeatViews(this.match.players, this.rules.map.match!.teams, this.localPlayer, this.defeatMode)
-      : this.match.replay
-        ? this.match.players
-        : [this.localPlayer]
+      : [this.localPlayer]
   }
   tool: Tool = 'select'
   blueprint: Point | undefined
@@ -334,7 +334,7 @@ export class Client {
           zoom: integer(z, 'zoom', 500, 2500) / 1000,
         }
       }
-    } else this.switchTo(online?.grant.focus ?? (this.spectating ? 0 : this.player))
+    } else this.switchTo(online?.grant.focus ?? (this.spectating || this.match.replay ? 0 : this.player))
     if (online) {
       online.onView = () => {
         this.player = online.output.player
@@ -396,7 +396,7 @@ export class Client {
   }
   finishSeek() {
     const ids = [...this.selected]
-    this.switchTo(this.player)
+    this.switchTo(this.focus)
     this.selected.clear()
     for (const id of ids) if (this.row(id)) this.selected.add(id)
   }
@@ -474,17 +474,18 @@ export class Client {
     this.signals.selected = 0
     this.follow = false
     this.lastBattle = undefined
+    this.alerts.clear()
     this.memory = focus === 0 ? new SeatMemory(this.rules, player) : this.memories.get(player)!
-    const output = (this.seat = seatView(this.match, focus))
+    const output = (this.seat = seatView(this.match, focus, this.observer))
     this.view = output.query()
-    if (focus === 0) this.memory.observe(this.view)
+    this.memory.observe(this.view)
     // Existing infantry are not fresh parachute drops. Construction
     // timing comes from each observation, independently of first sight.
     for (const row of this.view.rows) this.arrivals.set(row.id, -1000)
     this.previousLow = this.budget.low
     this.update(true)
     const lead = this.commandPost
-    if (lead) this.selected.add(lead.id)
+    if (focus && lead) this.selected.add(lead.id)
     this.unsubscribe = output.subscribe(['events'], (message) => {
       if (message.kind !== 'events') return
       const dead = new Set<number>()
@@ -507,6 +508,8 @@ export class Client {
         )
           this.lastBattle = { x: signal.x, y: signal.y }
         if (signal.type === 'battle:notice') {
+          if (!this.focus && (signal.kind.startsWith('production:') || signal.kind === 'plan:skipped'))
+            continue
           switch (signal.kind) {
             case 'plan:skipped':
               say(tr('{0} · 规划中的一步已失效，已跳过', this.label(signal.unit)), true)
@@ -527,8 +530,10 @@ export class Client {
               break
             case 'building:captured':
               say(
-                (signal.owner === this.player ? tr('已占领 · ') : tr('失去控制 · ')) +
-                  this.label(signal.unit),
+                this.focus === 0
+                  ? tr('玩家 {0} {1}', signal.owner, tr('已占领 · ') + this.label(signal.unit))
+                  : (signal.owner === this.player ? tr('已占领 · ') : tr('失去控制 · ')) +
+                      this.label(signal.unit),
               )
               break
             case 'crate:collected': {
@@ -566,7 +571,7 @@ export class Client {
             case 'ability:charging':
             case 'ability:ready':
               say(
-                (signal.owner === this.player ? tr('我方') : tr('玩家 {0} ', signal.owner)) +
+                (signal.owner === this.focus ? tr('我方') : tr('玩家 {0} ', signal.owner)) +
                   powers[signal.unit] +
                   (signal.kind === 'ability:charging' ? tr(' 开始充能') : tr(' 已就绪')),
               )
@@ -618,7 +623,7 @@ export class Client {
       // Control groups additionally need unit replacement notices.
       memory.observe(
         player === this.focus || memory.groups.size || this.online
-          ? this.match.observe(player).query()
+          ? this.match.observe(player, player === this.focus && this.observer).query()
           : this.match.chart(player),
       )
     }
@@ -643,7 +648,7 @@ export class Client {
     this.priorRows = this.current
     this.current = spare
     this.current.clear()
-    if (!initial && !this.quiet) {
+    if (this.focus && !initial && !this.quiet) {
       if (this.time === 1) announce(this, 'battlefieldcontrolonline')
       if (
         this.budget.available !== prior.available &&
@@ -720,7 +725,7 @@ export class Client {
       this.scars.delete(cell)
     }
     trimEffects(this.notices, this.time, this.rules.strategy?.controlDelay)
-    if (!this.previousLow && this.budget.low) {
+    if (this.focus && !this.previousLow && this.budget.low) {
       say(tr('电力不足'), true)
       announce(this, 'lowpower', 3, 5000)
     }
@@ -730,6 +735,10 @@ export class Client {
   // Visibility has already been resolved by the observer.
   recordEffect(signal: Effect['signal'], tick: number) {
     this.notices.push({ tick, signal })
+    if (signal.type === 'unit:damaged' && signal.underAttack && signal.subject) {
+      const type = signal.subject.unit
+      this.alerts.hit(signal, tick, building(this.catalog[type]!) || this.tag(type, 'miner'))
+    }
     if (signal.type === 'battle:trace' && signal.actor) this.firing.set(signal.actor, { tick, signal })
     if (signal.type === 'weapon:impact' && !signal.air && signal.weapon) {
       const art = this.sprites.trace(signal.weapon)

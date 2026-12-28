@@ -4,6 +4,7 @@ import { announce } from './feedback.js'
 import { touchScreen } from './display.js'
 import { DisplayValue, Sweeps, stagedCost, sweep } from './hud.js'
 import { research, type Narrate } from './research.js'
+import { Standings } from './standings.js'
 import {
   lanes,
   productionBatchLimit,
@@ -59,6 +60,7 @@ function attribute(node: Element, name: string, value: string) {
 }
 export class Panel {
   private readonly touch = touchScreen()
+  private readonly standings = new Standings(element('standings'))
   leftShift = false
   leftCtrl = false
   private get batchSize() {
@@ -150,11 +152,12 @@ export class Panel {
   private authority = ''
   animate(at: number, fraction = 0) {
     const g = this.game
+    if (!g.focus) return
     const stopped = g.paused || g.match.ended
     if (stopped) fraction = 0
-    const credits = g.budget.credits - stagedCost(g.budget, fraction)
+    const credits = g.budget.credits - (g.observer ? 0 : stagedCost(g.budget, fraction))
     if (this.funds) {
-      this.funds.set(credits, at, stopped)
+      this.funds.set(credits, at, stopped || g.observer)
       const value = Math.round(this.funds.at(at))
       if (value !== this.shown) {
         if (this.shown >= 0 && !stopped && at - this.lastCashSound >= 75) {
@@ -198,17 +201,21 @@ export class Panel {
     }
     const seat = String(g.focus)
     if (this.lastSeat !== seat || g.time < this.lastTick || g.time > this.lastTick + g.rules.tickRate) {
-      this.funds = new DisplayValue(h.credits - stagedCost(h, 0), performance.now())
+      this.funds = new DisplayValue(h.credits - (g.observer ? 0 : stagedCost(h, 0)), performance.now())
       this.shown = -1
       this.menu = ''
     }
     this.lastTick = g.time
     if (this.lastSeat !== seat) {
       this.lastSeat = seat
-      document.documentElement.style.setProperty('--accent', g.colors[g.player]!)
+      const overview = g.focus === 0
+      document.documentElement.style.setProperty('--accent', overview ? '#80cbde' : g.colors[g.player]!)
       select('seat').value = seat
       select('seat').style.color = g.focus ? g.colors[g.focus]! : ''
-      update('side', countryName(h.country))
+      update('side', overview ? tr('战局总览') : countryName(h.country))
+      element('cash').hidden = overview
+      element('standings').hidden = !overview
+      element('standings').closest('aside')?.classList.toggle('overview', overview)
     }
     const authority = [g.observer, g.match.ended, g.auto].join('/')
     if (this.authority !== authority) {
@@ -268,8 +275,11 @@ export class Panel {
     update('sound', g.quiet ? tr('静音') : tr('音效'))
     this.squads()
     this.countdown()
-    this.catalog()
-    this.progress()
+    if (!g.focus) this.standings.sync(g)
+    else {
+      this.catalog()
+      this.progress()
+    }
     this.selected()
   }
   private countdown() {
@@ -287,7 +297,7 @@ export class Panel {
           : left
             ? time
             : tr('就绪')
-      const who = r.owner === g.player ? tr('我方') : tr('{0}号', r.owner)
+      const who = !g.observer && r.owner === g.player ? tr('我方') : tr('{0}号', r.owner)
       return {
         text: who + ' · ' + powers[d.special] + '  ' + state,
         owner: r.owner,
@@ -315,7 +325,7 @@ export class Panel {
         owner,
         text: tr(
           '{0} · 停电 {1}',
-          owner === g.player ? tr('我方') : tr('{0}号', owner),
+          !g.observer && owner === g.player ? tr('我方') : tr('{0}号', owner),
           clock(until - g.time, g.rules.tickRate, true),
         ),
         value: 0,
@@ -779,11 +789,13 @@ export class Panel {
           ? tr('等待命令')
           : rows.length > 1
             ? tr('选中 {0} 个单位', rows.length)
-            : g.label(r.type),
+            : g.observer && r.owner
+              ? tr('{0}号', r.owner) + ' · ' + g.label(r.type)
+              : g.label(r.type),
     )
     update(
       'condition',
-      g.auto
+      g.auto && rows.length !== 1
         ? tr('仅供观察 · 无法下令')
         : (hint[g.tool] ??
             (!r
@@ -889,15 +901,19 @@ export class Panel {
   }
   private health(r: Row) {
     const d = this.game.catalog[r.type]!,
-      s = r.own?.status
+      s = r.own?.status,
+      load = s ?? r.combat?.inspection
     let detail = r.hp + ' / ' + r.maxHp
-    if (s) {
-      if (d.storage && this.game.tag(r.type, 'miner')) detail += tr('  ·  矿 {0}/{1}', s.cargo, d.storage)
-      else if (d.airWing) detail += tr('  ·  舰载机就绪 {0}/{1}', s.aircraftReady ?? 0, d.airWing.size)
-      else if (d.ammo) detail += tr('  ·  弹药 {0}', s.ammo)
+    if (load) {
+      if (d.storage && this.game.tag(r.type, 'miner'))
+        detail += tr('  ·  矿 {0}/{1}', load.cargo, d.storage)
+      else if (d.airWing) detail += tr('  ·  舰载机就绪 {0}/{1}', load.aircraftReady ?? 0, d.airWing.size)
+      else if (d.ammo) detail += tr('  ·  弹药 {0}', load.ammo)
       else if (d.occupants)
-        detail += tr('  ·  搭载 {0}', (s.used ?? r.combat!.passengers) + '/' + d.occupants)
-      else if (d.power) detail += tr('  ·  电力 {0}', d.power)
+        detail += tr('  ·  搭载 {0}', (load.used ?? r.combat!.passengers) + '/' + d.occupants)
+    }
+    if (d.power && (s || this.game.observer) && !d.occupants) detail += tr('  ·  电力 {0}', d.power)
+    if (s) {
       if (s.awaitingFunds) detail += tr('  等待维修资金')
       else if (s.repairing) detail += tr('  维修中')
       else if (s.repairSuppressed) detail += tr('  已停修')
@@ -907,7 +923,13 @@ export class Panel {
     }
     if (!s && r.combat?.repairing) detail += tr('  维修中')
     if (s?.primary) detail += tr('  主要')
-    if (s?.disguise) detail += tr('  伪装为 {0}', this.game.label(s.disguise.type))
+    if (load?.disguise) {
+      const disguise = this.game.label(load.disguise.type)
+      detail += tr(
+        '  伪装为 {0}',
+        this.game.observer ? tr('{0}号', load.disguise.owner) + ' · ' + disguise : disguise,
+      )
+    }
     if (r.combat?.camouflaged) detail += tr('  伪装中')
     return detail
   }

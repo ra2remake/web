@@ -146,8 +146,9 @@ const bonuses: Record<string, string> = {
 }
 
 function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
+  if (g.focus === 0 && (f.kind.startsWith('production:') || f.kind === 'building:captured')) return
   const d = g.catalog[f.unit],
-    ours = f.owner === g.player
+    ours = g.focus !== 0 && f.owner === g.player
   switch (f.kind) {
     case 'production:accepted':
       if (ours && !g.auto && d) announce(g, building(d) ? 'building' : 'training')
@@ -253,7 +254,7 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
       const key = rewards[f.amount > 0 ? 'money' : f.unit]
       const cue = key && (g.sprites.sounds?.globals[key] ?? key)
       if (cue) g.sound(cue, { bus: 'broadcast' })
-      if (ours && g.focus !== 0 && bonuses[f.unit]) announce(g, bonuses[f.unit]!)
+      if (ours && bonuses[f.unit]) announce(g, bonuses[f.unit]!)
       break
     }
     case 'bridge:repaired':
@@ -313,6 +314,10 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
       notice(g, f)
       return
     case 'game:ended': {
+      if (g.focus === 0) {
+        announce(g, 'battlecontrolterminated', 4)
+        return
+      }
       const result = g.view.info.outcome
       const won =
         (f.winner !== null && allied(g.rules, g.player, f.winner)) || result?.winners?.includes(g.player)
@@ -347,7 +352,7 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
         }
       }
       if (f.planes && f.origin) {
-        if (f.origin.owner === g.player) announce(g, 'airstrikeinitiated', 2)
+        if (g.focus !== 0 && f.origin.owner === g.player) announce(g, 'airstrikeinitiated', 2)
         const team = g.catalog[f.origin.unit]?.strikeTeam
         const cue = team && g.sprites.trace(team.weapon)?.report?.[0]
         if (cue && team && !team.aircraft)
@@ -376,7 +381,7 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
     case 'unit:damaged': {
       const u = f.subject
       if (!u) return
-      const own = u.owner === g.player,
+      const own = g.focus !== 0 && u.owner === g.player,
         structure = building(g.catalog[u.unit]!)
       if (f.weapon && g.rules.strategy?.weapons[f.weapon]?.effect === 'erase') {
         if (f.type === 'unit:destroyed') {
@@ -391,7 +396,7 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
           announce(g, 'ourbaseisunderattack', 3, 11500)
           const siren = g.sprites.sounds?.globals.baseunderattack
           if (siren) g.sound(siren, { cooldown: 11500 })
-        } else if (!own && u.owner && structure && allied(g.rules, g.player, u.owner))
+        } else if (g.focus !== 0 && !own && u.owner && structure && allied(g.rules, g.player, u.owner))
           announce(g, 'ourallyisunderattack', 2, 20000)
         else if (own && g.tag(u.unit, 'miner')) announce(g, 'oreminerunderattack', 3, 10500)
         const effect = g.sprites.actor(u.unit)?.sounds

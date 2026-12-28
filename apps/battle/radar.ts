@@ -5,8 +5,67 @@ import type { Viewport } from '@ra2remake/view/apps/render/isometric.js'
 
 type RadarView = Pick<
   Client,
-  'rules' | 'catalog' | 'budget' | 'sight' | 'shroud' | 'colors' | 'view' | 'signals'
+  'rules' | 'catalog' | 'budget' | 'sight' | 'shroud' | 'colors' | 'view' | 'signals' | 'alerts' | 'time'
 >
+
+type Alarm = Point & { tick: number; priority: number; retired?: boolean }
+// RA2/YR radar events remain visible for 200 logic frames. Further
+// hits within eight cells are suppressed for 400 frames from the first.
+const visibleTicks = 200,
+  suppressionTicks = 400,
+  maxAlerts = 6
+export class RadarAlerts {
+  private entries: Alarm[] = []
+  revision = 0
+  clear() {
+    this.entries.length = 0
+    this.revision++
+  }
+  hit({ x, y }: Point, tick: number, important: boolean) {
+    const priority = important ? 1 : 0
+    this.entries = this.entries.filter((a) => tick - a.tick < suppressionTicks)
+    const near = (a: Alarm) => (x - a.x) ** 2 + (y - a.y) ** 2 <= 8 ** 2
+    if (this.entries.some((a) => a.priority >= priority && near(a))) return
+    if (important) this.entries = this.entries.filter((a) => !near(a))
+    const active = this.active(tick)
+    if (active.length >= maxAlerts) {
+      // Keep retired locations on cooldown. Otherwise a seventh battle
+      // can make the first six restart their animation with every shot.
+      const replace = active.find((a) => !a.priority) ?? (important && active[0])
+      if (!replace) return
+      replace.retired = true
+    }
+    this.entries.push({ x, y, tick, priority })
+    this.revision++
+  }
+  active(tick: number) {
+    return this.entries.filter((a) => !a.retired && tick >= a.tick && tick - a.tick < visibleTicks)
+  }
+}
+
+// Work in radar pixels, after the isometric stretch, so a rotating square
+// stays square and the stroke stays legible on maps of different sizes.
+export function drawAlarm(
+  c: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  age: number,
+  important = true,
+) {
+  const radius = Math.max(8, (important ? 49 : 30) - 1.2 * age) / Math.SQRT2
+  c.save()
+  c.translate(x, y)
+  c.scale(c.canvas.height / 112, c.canvas.height / 112)
+  c.rotate(age * 0.05)
+  c.globalAlpha = Math.min(1, (visibleTicks - age) / 20)
+  c.lineWidth = 2.4
+  c.strokeStyle = '#310405bb'
+  c.strokeRect(-radius, -radius, radius * 2, radius * 2)
+  c.lineWidth = 1.25
+  c.strokeStyle = Math.cos(age * 0.2) > 0 ? '#ff3434' : '#ff7560'
+  c.strokeRect(-radius, -radius, radius * 2, radius * 2)
+  c.restore()
+}
 
 // Cached data never includes unfiltered contacts or another seat's memory.
 export class Radar {
@@ -192,9 +251,17 @@ export class Radar {
     }
     this.rows = game.view.rows
     const { zoom, center, width, height } = view
-    const key = [zoom, center.x, center.y, width, height, ...game.signals.points.map((b) => b.id)].join(
-      ':',
-    )
+    const alerts = game.alerts.active(game.time)
+    const key = [
+      zoom,
+      center.x,
+      center.y,
+      width,
+      height,
+      alerts.length ? game.time : -1,
+      game.alerts.revision,
+      ...game.signals.points.map((b) => b.id),
+    ].join(':')
     if (this.camera === key) return
     this.camera = key
     const c = target.getContext('2d')!
@@ -214,5 +281,12 @@ export class Radar {
       width / zoom,
       height / zoom,
     )
+    if (alerts.length) {
+      c.setTransform(1, 0, 0, 1, 0, 0)
+      for (const a of alerts) {
+        const p = this.iso(a)
+        drawAlarm(c, dx + p.x * scale, dy + p.y * scale * 2, game.time - a.tick, !!a.priority)
+      }
+    }
   }
 }

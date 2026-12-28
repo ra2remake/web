@@ -170,7 +170,10 @@ export class TouchInput {
     const start = this.start
     this.start = undefined
     this.scene.pointer = this.scene.drag = undefined
-    if (!start || this.watching) return
+    if (!start) return
+    // Spectators can inspect a contact without leaving pan/zoom mode.
+    // A second finger cancels start, and dragging never box-selects.
+    if (this.watching) return this.g.observer && !boxDrag(start, p) ? p : undefined
     if (this.g.tool === 'place') {
       if (!boxDrag(start, p)) this.g.blueprint = this.scene.land.pick(p)
       this.refresh()
