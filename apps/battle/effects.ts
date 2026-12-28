@@ -1,4 +1,5 @@
 import { specialLightTicks } from '@ra2remake/engine/modules/tactics/api.js'
+import { nuclearLight } from './effect-history.js'
 import type { Land } from './land.js'
 import type { Point, Signal } from '@ra2remake/engine/modules/tactics/api.js'
 import { gunfire } from './gunfire.js'
@@ -23,19 +24,25 @@ export function paintSky(
   const strength = (age: number, duration: number) =>
     0.42 * Math.max(0, Math.min(1, (age + 1) / 8, (duration - age) / 48))
   let white = 0,
-    yellow = 0,
     red = dominatorUntil ? strength(now + span - dominatorUntil - 1, span) : 0
   for (const { signal, tick } of g.notices) {
     if (signal.type !== 'battle:notice' || tick > now) continue
     const age = now - tick
-    if (signal.kind === 'ability:impact' && signal.unit === 'strike') {
-      white = Math.max(white, 0.82 * Math.max(0, 1 - age / 20) ** 2)
-      yellow = Math.max(yellow, 0.28 * Math.min(1, age / 6) * (1 - age / span))
+    if (
+      signal.unit === 'strike' &&
+      (signal.kind === 'ability:launched' || signal.kind === 'ability:impact')
+    ) {
+      // The launch predicts the impact. The impact itself covers late
+      // observers without restarting the flash or stacking two washes.
+      const offset = signal.kind === 'ability:launched' ? age - signal.amount : age
+      const { lead, tail, ramp } = nuclearLight
+      if (offset >= -lead && offset < tail)
+        white = Math.max(white, 0.82 * Math.min(1, (offset + lead + 1) / ramp, (tail - offset) / ramp))
     }
     if (signal.kind === 'ability:launched' && signal.unit === 'control')
       red = Math.max(red, strength(age, specialLightTicks(signal.amount)))
   }
-  if (!storm && !red && !white && !yellow) return
+  if (!storm && !red && !white) return
   c.save()
   c.resetTransform()
   const wash = (color: string, strength: number) => {
@@ -45,7 +52,6 @@ export function paintSky(
   }
   if (storm) wash('#071123', 0.39)
   if (red) wash('#df081a', red)
-  if (yellow) wash('#ffe77c', yellow)
   if (white) wash('#fff9df', white)
   c.restore()
 }
@@ -246,13 +252,19 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
         // starts on the ground at DominatorFireAtPercentage.
         show('controlCloud', n, 0, -heightPixels(750))
         break
-      case 'strike':
-        if (n >= f.amount - 48 && n < f.amount) {
-          const y = p.y - (f.amount - n) * 33
+      case 'strike': {
+        const age = n - f.amount + nuclearLight.lead
+        if (age >= -48 && age < 0) {
+          const y = p.y + age * 15
           b.draw(c, 'shot:nkmsldn', p.x, y)
           show('v3trail', n % 9, 0, y - p.y - 155)
+        } else if (age >= 0 && n < f.amount) {
+          const span = b.duration('fx:nukeball')
+          if (span) show('nukeball', (age * span) / nuclearLight.lead, 0, 0)
+          else glow(c, p, 20 + age, '#ffe879', 0.9)
         }
         break
+      }
       case 'airdrop':
         if (n < (f.amount || 80)) show('target', n % 10)
         if (n < f.amount * 2) {

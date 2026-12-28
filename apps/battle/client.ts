@@ -689,8 +689,7 @@ export class Client {
         this.factories.add(lane)
       }
       const task = r.own.status?.mission
-      if (task?.kind === 'service' || (task?.kind === 'rearm' && r.combat?.parked))
-        this.busy.add(task.target)
+      if (task?.kind === 'rearm' && r.combat?.parked) this.busy.add(task.target)
     }
     for (const r of rows) {
       const replaced = r.own?.status?.replaces
@@ -724,7 +723,7 @@ export class Client {
       if (this.time - spot.at <= 1350) break
       this.scars.delete(cell)
     }
-    trimEffects(this.notices, this.time, this.rules.strategy?.controlDelay)
+    trimEffects(this.notices, this.time)
     if (this.focus && !this.previousLow && this.budget.low) {
       say(tr('电力不足'), true)
       announce(this, 'lowpower', 3, 5000)
@@ -802,9 +801,13 @@ export class Client {
     const def = this.catalog[row.type]!
     if (!building(def)) return
     const work = !!row.own && def.producers.some((lane) => this.budget.queues[lane].length)
+    // Public bay activity is visible even when the vehicle's private
+    // mission is unavailable to a spectator or another house.
     const active = def.producers.includes('naval')
       ? !!row.combat?.gate || !!row.combat?.working
-      : work || this.busy.has(row.id)
+      : this.tag(row.type, 'depot')
+        ? !!row.combat?.working
+        : work || this.busy.has(row.id)
     if (active !== motion.active) {
       motion.activity = this.time
       motion.active = active

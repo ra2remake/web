@@ -422,6 +422,7 @@ export function effectArt(bank: Bank, art: Ini, rules: Ini) {
     'fire01',
     'fire02',
     'fire03',
+    'nukeball',
     'nukeanim',
     'h2o_exp1',
     'h2o_exp2',

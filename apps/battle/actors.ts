@@ -316,13 +316,19 @@ export function paintBuilding(
   }
   const dock = d.producers.includes('naval')
   const active = motion.active && !meta.disabled
-  const repair = g.tag(r.type, 'depot') || (d.marine && !!length('special2'))
+  const depot = g.tag(r.type, 'depot')
+  const repair = depot || (d.marine && !!length('special2'))
+  const opening = repair ? length('special') : 0
+  // A very short repair may finish while the arm is still extending.
+  const closing = work - Math.max(0, opening - (motion.serviceLength ?? opening))
+  const retract =
+    repair && !active && !meta.disabled && (!dock || motion.serviced) && closing < length('special3')
   const layers = style?.layerOrder ?? []
   const reactor = !!d.extraPower && g.tag(r.type, 'bio')
   const charging = !!style?.delayedFire && !meta.disabled && fired >= 0 && fired < length('special')
   for (const label of layers) {
     if (!idleLayer(label, reactor, !!meta.passengers, charging)) continue
-    if (repair && active && label === 'anim0') continue
+    if (repair && (active || retract) && label === 'anim0') continue
     const timing = b.animation(name(':' + label))
     if (!timing) continue
     const start =
@@ -351,15 +357,17 @@ export function paintBuilding(
     const age = meta.working ? work : now - (meta.gate?.start ?? motion.activity)
     const span = d.gateTime ?? length('anim5')
     if (age < span) layer('anim5', (age * length('anim5')) / span, 'once')
-  } else if (active) layer('anim5', work, 'loop')
+  } else if (active && !depot) layer('anim5', work, 'loop')
   if (!meta.disabled) {
     if (repair) {
       const service = work - (dock && length('anim5') ? (d.gateTime ?? length('anim5')) : 0)
       if (active && (!dock || meta.working)) {
-        if (service >= length('special')) layer('special2', service - length('special'), 'loop')
+        if (service >= opening) layer('special2', service - opening, 'loop')
         else if (service >= 0) layer('special', service, 'once')
-      } else if (!active && work < length('special3') && (!dock || motion.serviced))
-        layer('special3', work, 'once')
+      } else if (retract) {
+        if (closing < 0) layer('special', opening + closing, 'once')
+        else layer('special3', closing, 'once')
+      }
     } else if (g.tag(r.type, 'refinery') || g.tag(r.type, 'grinder')) {
       const event = g.notices.findLast(
         (e) =>

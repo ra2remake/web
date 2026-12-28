@@ -61,12 +61,16 @@ export class Exhaust {
 }
 
 export type Effect = { tick: number; signal: Extract<Signal, { x: number }> }
+// The original map lights up before damage. The local mushroom cloud
+// continues playing independently after the global flash has gone.
+export const nuclearLight = { lead: 20, tail: 16, ramp: 6 } as const
+export const nuclearCloudTicks = 120
 const capacity = 512,
   lifetime = 80
 
 // A long flight can outlive newer effects. Expire each entry independently
 // while preserving the draw order and the array shared by the view.
-export function trimEffects(events: Effect[], now: number, controlDelay?: number) {
+export function trimEffects(events: Effect[], now: number) {
   if (!events.length || (events.length <= capacity && events[0]!.tick + lifetime >= now)) return
   let count = 0
   for (const event of events) {
@@ -89,7 +93,7 @@ export function trimEffects(events: Effect[], now: number, controlDelay?: number
       signal.kind === 'ability:impact' &&
       signal.unit === 'strike'
     )
-      until = tick + specialLightTicks(controlDelay)
+      until = tick + nuclearCloudTicks
     else if (signal.type === 'battle:notice' && signal.kind === 'production:placed') until = tick + 240
     else if (signal.type === 'battle:notice' && signal.kind === 'ability:cloud')
       until = Math.max(until, tick + signal.amount * 2)
@@ -107,9 +111,7 @@ export function trimEffects(events: Effect[], now: number, controlDelay?: number
     const { tick, signal } = event
     const lighting =
       signal.type === 'battle:notice' &&
-      ((signal.kind === 'ability:impact' &&
-        signal.unit === 'strike' &&
-        tick + specialLightTicks(controlDelay) > now) ||
+      ((signal.kind === 'ability:impact' && signal.unit === 'strike' && tick + nuclearLight.tail > now) ||
         (signal.kind === 'ability:launched' &&
           signal.unit === 'control' &&
           tick + specialLightTicks(signal.amount) > now))

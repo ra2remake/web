@@ -6,6 +6,7 @@ import {
   type Signal,
 } from '@ra2remake/engine/modules/tactics/api.js'
 import type { Client } from './client.js'
+import { nuclearCloudTicks } from './effect-history.js'
 
 type Notice = Extract<Signal, { type: 'battle:notice' }>
 type Library = Pick<Client, 'rules' | 'catalog' | 'sprites'>
@@ -42,9 +43,7 @@ export function previewSpecial(g: Library, type: string, owner: number) {
       break
     case 'strike':
       impact = 64
-      span =
-        impact +
-        Math.max(specialLightTicks(cfg.controlDelay), Math.ceil(g.sprites.duration('fx:nukeanim')) + 12)
+      span = impact + Math.max(nuclearCloudTicks, Math.ceil(g.sprites.duration('fx:nukeanim')) + 12)
       add('takeoff', 0, impact, source)
       add('launched', 0, impact)
       add('impact', impact, 1)

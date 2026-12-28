@@ -287,6 +287,25 @@ export function buildingArt(
       const paired = yes(cfg.shadow) || ['apron', 'roof', 'open', 'roofopen'].includes(label)
       const count = paired && sheet.length % 2 === 0 ? Math.max(1, sheet.length / 2) : sheet.length
       const { frames, timing } = strip(cfg, count, true)
+      // Land repair arms switch strips on End, before the generic
+      // one-tick terminal pose. The outpost starts at 1 inside a pair
+      // of equal halves. Its first damaged frame is already at End.
+      if (
+        (label === 'special' || label === 'special3') &&
+        yes(rule.unitrepair) &&
+        !yes(rule.naval) &&
+        timing.lastTick &&
+        timing.rate
+      ) {
+        const start = frames[0]!
+        const stop = int(cfg.end)
+        const steps = start === 1 && stop * 2 === count ? stop - start : stop
+        if (steps > 0) {
+          frames.length = Math.min(steps, frames.length)
+          timing.end = frames.length
+          delete timing.lastTick
+        }
+      }
       const layer = key + ':' + label + state
       // A disabled service and an animation with its timer stopped are
       // separate states. GAAIRC keeps all three layers in a blackout.
