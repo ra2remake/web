@@ -18,7 +18,7 @@ import { activeBots } from '@ra2remake/mechanics/apps/bot-catalog.js'
 import type { BotType } from '@ra2remake/engine/apps/bridge.js'
 import { menuModes, supported } from '@ra2remake/mechanics/apps/rules/modes.js'
 import type { Mode } from '@ra2remake/mechanics/apps/rules/modes.js'
-import type { MatchMode, Entry, BattleCatalog } from '@ra2remake/view/apps/bridge.js'
+import type { Entry, BattleCatalog } from '@ra2remake/view/apps/bridge.js'
 import { colors } from './textures.js'
 import { available } from './profile.js'
 import type { Profile } from './profile.js'
@@ -91,11 +91,18 @@ export class Lobby {
       info.label = caption(info.displayName, info.id)
       if (info.hint) info.hint = caption(info.displayHint, info.id + '.hint')
     }
-    selectMode.replaceChildren(new Option(tr('全部玩法'), ''))
+    selectMode.replaceChildren()
     if (!this.plan.enabled.includes(roster.id)) return
     for (const { label, id } of Object.values(this.modes))
       selectMode.add(new Option(tr('{0}模式', label), id))
-    if (this.modes[last]) selectMode.value = last
+    this.selectMode(undefined, last)
+  }
+  // A direct link or room may point to a map exclusive to another mode.
+  private selectMode(entry: Entry | undefined, preferred?: string | null) {
+    const allowed = entry && supported(entry, this.modes)
+    const modes = allowed?.length ? allowed : Object.keys(this.modes)
+    const fallback = modes.includes('standard') ? 'standard' : modes[0]
+    select('mode').value = preferred && modes.includes(preferred) ? preferred : (fallback ?? '')
   }
   private page = 0
   private fixedSeed = false
@@ -150,9 +157,7 @@ export class Lobby {
       maps.find((m) => m.name === initial.get('map') || m.hash === initial.get('map')) ??
       maps.find((m) => m.name === 'bldfeud') ??
       maps[0]!
-    if (requested.origin !== 'mix') select('origin').value = 'all'
-    const modeId = initial.get('mode') as MatchMode
-    if (modeId && supported(requested, this.modes).includes(modeId)) mode.value = modeId
+    this.selectMode(requested, initial.get('mode'))
     this.filter(requested.hash)
     this.list.onchange = () => this.details()
     select('origin').onchange = () => this.browse()
@@ -313,15 +318,12 @@ export class Lobby {
       this.refresh()
     }
     this.resetFilters()
+    this.selectMode(this.lookup.get(hash))
     element('playersList').replaceChildren()
     this.filter(hash)
   }
   private resetFilters() {
-    select('mapMod').value =
-      select('mode').value =
-      select('mapPlayers').value =
-      input('search').value =
-        ''
+    select('mapMod').value = select('mapPlayers').value = input('search').value = ''
     select('origin').value = 'all'
   }
   endNetwork() {
@@ -330,9 +332,7 @@ export class Lobby {
   }
   networkSetup(currentMap?: string) {
     if (currentMap && this.list.value !== currentMap) {
-      const mode = select('mode').value
       this.resetFilters()
-      select('mode').value = mode
       this.filter(currentMap)
     }
     const map = this.lookup.get(this.list.value)
@@ -354,7 +354,7 @@ export class Lobby {
     }
     this.resetFilters()
     const q = launch.options
-    select('mode').value = q.mode ?? ''
+    this.selectMode(this.lookup.get(launch.map.hash), q.mode)
     this.filter(launch.map.hash)
     input('seed').value = String(room.seed)
     input('money').value = q.credits ?? '10000'
@@ -430,14 +430,14 @@ export class Lobby {
   }
   private filter(preferred = this.list.value, page?: number, browsing = false) {
     const origin = select('origin').value,
-      mode = select('mode').value as MatchMode,
+      mode = select('mode').value,
       source = select('mapMod').value,
       capacity = Number(select('mapPlayers').value),
       q = input('search').value.trim().toLowerCase(),
       prefix = /^(?:(?:地图|地圖|map)\s+sha-256\s+|#)?([a-f0-9]{6,64})$/.exec(q)?.[1]
     const visible = this.maps.filter(
       (m) =>
-        (mode ? supported(m, this.modes).includes(mode) : supported(m, this.modes).length > 0) &&
+        supported(m, this.modes).includes(mode) &&
         mapEnabled(m, this.plan) &&
         (!this.network ||
           (seatLimit(m) >= 2 && this.network.has(m.hash) && networkMap(m, this.plan.enabled))) &&
@@ -470,22 +470,10 @@ export class Lobby {
     const rows = visible.slice(this.page * size, (this.page + 1) * size)
     this.list.replaceChildren(
       ...rows.map((m) => {
-        const kind = mode
-          ? ''
-          : supported(m, this.modes)
-              .filter((k) => !['standard', 'crates', 'unholy', 'meatgrind'].includes(k))
-              .map((k) => '[' + this.modes[k]!.label + '] ')
-              .join('')
         const title = mapTitle(m) + (mapTitle(m) === m.name ? '' : '  ·  ' + m.name)
         const id = ambiguous.has(m.name) ? '  #' + m.hash.slice(0, 8) : ''
         const opt = new Option(
-          '[' +
-            seatLimit(m) +
-            ']  ' +
-            (m.problemSlot || m.partialScript ? '[!] ' : '') +
-            kind +
-            title +
-            id,
+          '[' + seatLimit(m) + ']  ' + (m.problemSlot || m.partialScript ? '[!] ' : '') + title + id,
           m.hash,
         )
         opt.title = tr('{0}\n地图 SHA-256 {1}', title, m.hash)
@@ -529,6 +517,7 @@ export class Lobby {
       element('summary').textContent = tr('没有匹配的地图')
       return
     }
+    const mode = select('mode').value
     element('summary').textContent =
       theaterName(entry.theater) +
       '   ·   ' +
@@ -536,12 +525,11 @@ export class Lobby {
       ' × ' +
       entry.height +
       '   ·   ' +
-      (entry.oil && (select('mode').value || supported(entry, this.modes)[0]) === 'megawealth'
+      (entry.oil && mode === 'megawealth'
         ? tr('巨富模式 · {0} 口油井', entry.oil)
         : tr('{0} 格矿石', entry.ore)) +
       ' · #' +
       entry.hash.slice(0, 8)
-    const mode = (select('mode').value || supported(entry, this.modes)[0]) as MatchMode
     const info = this.modes[mode]!
     element('modeHint').textContent = tr('本局 · {0}　{1}', info.label, info.hint)
     if (entry.lobby?.hint) element('modeHint').textContent = entry.lobby.hint
@@ -581,7 +569,8 @@ export class Lobby {
     const box = element('playersList'),
       entry = this.lookup.get(this.list.value),
       total = entry?.players ?? 2
-    const previousChoices = (key: string) => controls(key).map((el) => (el.disabled ? '?' : el.value))
+    const previousChoices = (key: string) =>
+      controls(key).map((el) => (el.disabled ? undefined : el.value))
     const prev = {
       countries: previousChoices('country'),
       slots: previousChoices('slot'),
@@ -727,7 +716,7 @@ export class Lobby {
       color.disabled = !!rule.color
       team.add(new Option(tr('无'), '0'))
       for (let n = 1; n <= teamLimit; n++) team.add(new Option(tr('{0} 队', n), String(n)))
-      team.value = rule.team !== undefined ? String(rule.team) : (prev.teams[i] ?? '?')
+      team.value = rule.team !== undefined ? String(rule.team) : (prev.teams[i] ?? '0')
       team.disabled = rule.team !== undefined
       for (let n = 0; n < total; n++) slot.add(new Option(String(n + 1), String(n)))
       slot.value = rule.position ? String(rule.position - 1) : unique(positions, prev.slots[i])
@@ -857,7 +846,7 @@ export class Lobby {
     const entry = this.lookup.get(this.list.value)
     if (!entry || !this.plan.enabled.includes(roster.id) || (!this.network && button('begin').disabled))
       return null
-    const mode = (select('mode').value || supported(entry, this.modes)[0]) as MatchMode
+    const mode = select('mode').value
     if (!this.modes[mode]) return null
     const rows = values('controller')
     const ids = rows.flatMap((value, i) => (value || this.network ? [i + 1] : []))

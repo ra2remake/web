@@ -210,8 +210,10 @@ export function revision(dir) {
 export function indexOfMod(pkg) {
   return pkg ? read(join(pkg.dir, 'maps/index.json'), []) : []
 }
-function mapsFor(doc, dir, entries, existing = []) {
-  const known = new Map(existing.map((m) => [m.hash, m]))
+function mapsFor(doc, dir, entries, existing) {
+  const known = new Map(existing?.map((m) => [m.hash, m]))
+  // When overwriting a package, doc.name is only the suggested name for an exported copy.
+  const owner = existing ? doc.pack.id : doc.name
   const rows = doc.maps.map(({ hash, name, title }) => {
     const source = known.get(hash) ?? entries.get(hash)
     check(source, 'UNKNOWN_MAP ' + hash)
@@ -227,7 +229,7 @@ function mapsFor(doc, dir, entries, existing = []) {
       name,
       title,
       sourcePack: doc.pack.id,
-      mapMod: known.get(hash)?.mapMod ?? doc.name,
+      mapMod: known.get(hash)?.mapMod ?? owner,
       ...(base.title === title ? {} : { status: 'custom' }),
     }
   })
