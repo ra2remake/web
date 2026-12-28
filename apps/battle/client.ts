@@ -544,8 +544,20 @@ export class Client {
                 cloak: tr('隐形'),
                 shroud: tr('黑幕'),
                 shield: tr('防护'),
+                storm: tr('雷击'),
+                gas: tr('毒气'),
+                ore: tr('矿石补给'),
+                reinforce: tr('步兵增援'),
+                squad: tr('步兵增援'),
+                explosion: tr('爆炸'),
+                strike: tr('核弹攻击'),
+                napalm: tr('燃烧弹'),
               }
-              say(tr('补给箱 · {0}', text[signal.unit] ?? tr('战场事件')))
+              // A vehicle reward becomes credits if there is no free exit.
+              const reward = signal.amount > 0 ? 'money' : signal.unit
+              const label = signal.rewardUnit ? this.label(signal.rewardUnit) : text[reward]
+              const result = tr('补给箱 · {0}', label ?? tr('战场事件'))
+              say(signal.owner === this.focus ? result : tr('玩家 {0} {1}', signal.owner, result))
               break
             }
             case 'bridge:repaired':

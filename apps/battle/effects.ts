@@ -154,8 +154,11 @@ function notice(c: Context, g: EffectView, f: Notice, p: Point, n: number, tick:
   }
   if (f.kind === 'unit:teleport') show('warpIn', n * 3)
   if (f.kind === 'unit:warpout') show('warpOut', n * 6)
-  if (f.kind === 'crate:collected')
-    show(b.size('fx:crate-' + f.unit) ? 'crate-' + f.unit : 'spark', n * 0.65, 0, -n * 0.65)
+  if (f.kind === 'crate:collected') {
+    const reward = f.amount > 0 ? 'money' : f.unit
+    const key = 'crate-' + (powerupArt[reward] ?? reward)
+    show(b.size('fx:' + key) ? key : 'spark', n * 0.65, 0, -n * 0.65)
+  }
   if (f.kind === 'bridge:collapsed') {
     const side = (f.x + f.y) % 2 ? 1 : -1
     show(side === 1 ? 'twlt050' : 'twlt070', n)
@@ -341,6 +344,16 @@ function paintSeekers(c: Context, g: EffectView, land: Camera, now: number) {
   }
 }
 
+// The original Powerups table and the public reward names differ.
+const powerupArt: Record<string, string> = {
+  shield: 'invulnerability',
+  storm: 'ionstorm',
+  ore: 'tiberium',
+  reinforce: 'pod',
+  shroud: 'darkness',
+  strike: 'icbm',
+}
+
 export function paintEffects(c: Context, g: EffectView, land: Camera, now = g.time) {
   paintSeekers(c, g, land, now)
   const b = g.sprites
@@ -371,7 +384,8 @@ export function paintEffects(c: Context, g: EffectView, land: Camera, now = g.ti
         !b.trace(f.weapon)?.targetFlash
       )
         continue
-      const target = f.target && b.trace(f.weapon)?.homing && g.row?.(f.target)
+      const trace = b.trace(f.weapon)
+      const target = f.target && trace?.homing && trace.path !== 'sonic' && g.row?.(f.target)
       const aim = target
         ? interpolate(land, target, undefined, false, 1)
         : land.iso({ x: f.aimX, y: f.aimY })

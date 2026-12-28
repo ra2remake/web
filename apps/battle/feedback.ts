@@ -132,6 +132,7 @@ const rewards: Record<string, string> = {
   armor: 'cratearmour',
   firepower: 'cratefire',
   speed: 'cratespeed',
+  heal: 'healcrate',
   money: 'cratemoney',
   veteran: 'cratepromote',
   unit: 'crateunit',
@@ -246,10 +247,15 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
           2,
         )
       break
-    case 'crate:collected':
-      globalSound(g, rewards[f.unit] ?? '', f)
-      if (bonuses[f.unit]) announce(g, bonuses[f.unit]!)
+    case 'crate:collected': {
+      // The observer has already checked sight at the pickup cell.
+      // Crate sounds are global cues, even when the camera is elsewhere.
+      const key = rewards[f.amount > 0 ? 'money' : f.unit]
+      const cue = key && (g.sprites.sounds?.globals[key] ?? key)
+      if (cue) g.sound(cue, { bus: 'broadcast' })
+      if (ours && g.focus !== 0 && bonuses[f.unit]) announce(g, bonuses[f.unit]!)
       break
+    }
     case 'bridge:repaired':
       announce(g, 'bridgerepaired')
       globalSound(g, 'repairbridge', f)

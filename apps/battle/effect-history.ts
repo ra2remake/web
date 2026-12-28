@@ -49,7 +49,7 @@ export class Exhaust {
         y: r.y,
         dx: m.dx,
         dy: m.dy,
-        lift: m.lift ?? 0,
+        lift: m.visualLift ?? m.lift ?? 0,
         tick: this.tick,
         until: this.tick + age,
       })

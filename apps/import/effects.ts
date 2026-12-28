@@ -184,7 +184,7 @@ export function weaponArt(bank: Bank, art: Ini, rules: Ini, weapons: Fields) {
     style.report = names(
       loop || aircraftCall || d.report || launcher || bomb?.report || fallback || other[nameKey],
     ).filter((x) => x !== 'none')
-    if (weapon.homing) style.homing = true
+    if (weapon.homing && !yes(d.issonic)) style.homing = true
     style.flash = names(d.anim)
     if (d.occupantanim) style.occupiedFlash = lower(d.occupantanim)
     if ((effect === 'squid' || weapon.mode === 'control') && style.flash[0])

@@ -210,28 +210,27 @@ export function magneticBeam(
   return end > split ? () => paint(Math.max(split, start), end) : undefined
 }
 
-function sonic(c: Context, a: Point, b: Point, n: number, t: number) {
+// WaveClass lights a short strip of the actual water. The front moves
+// 1/20 of the original firing line per tick, the tail follows two ticks
+// behind. Project the cross section perpendicular to the line in world XY.
+function sonic(c: Context, a: Point, b: Point, n: number) {
+  const head = Math.min(1, (n + 1) / 20)
+  const tail = Math.max(0, (n - 1) / 20)
+  const dx = b.x - a.x,
+    dy = b.y - a.y
+  const distance = Math.hypot(dx, 2 * dy)
+  if (head <= tail || !distance) return
+  const x = (-2 * dy * 17) / distance,
+    y = (dx * 8.5) / distance
   c.save()
   c.globalCompositeOperation = 'lighter'
-  c.strokeStyle = '#93eaff'
-  c.lineWidth = 2
-  const angle = Math.atan2(b.y - a.y, b.x - a.x)
-  for (let i = 0; i < 7; i++) {
-    const f = t - i * 0.075
-    if (f < 0 || f > 1) continue
-    c.globalAlpha = 0.8 - i * 0.095
-    c.beginPath()
-    c.ellipse(
-      a.x + (b.x - a.x) * f,
-      a.y + (b.y - a.y) * f,
-      4 + f * 5,
-      6 + f * 14 + Math.sin(n),
-      angle,
-      0,
-      2 * Math.PI,
-    )
-    c.stroke()
-  }
+  c.fillStyle = '#002429'
+  c.beginPath()
+  c.moveTo(a.x + dx * tail + x, a.y + dy * tail + y)
+  c.lineTo(a.x + dx * head + x, a.y + dy * head + y)
+  c.lineTo(a.x + dx * head - x, a.y + dy * head - y)
+  c.lineTo(a.x + dx * tail - x, a.y + dy * tail - y)
+  c.fill()
   c.restore()
 }
 
@@ -362,6 +361,7 @@ export function gunfire(
   const action = g.rules.strategy?.weapons[signal.weapon]?.effect
   if (action === 'disguise' || action === 'disarm') return
   const style = g.sprites.trace(signal.weapon)
+  if (style?.path === 'sonic') return sonic(c, a, b, n)
   if (
     style?.path === 'grapple' &&
     signal.target &&
@@ -549,7 +549,6 @@ export function gunfire(
   const dx = b.x - a.x,
     dy = b.y - a.y,
     t = n / length
-  if (style?.path === 'sonic') return sonic(c, a, b, n, t)
   if (style?.path === 'gas') {
     fx(c, g, b, 'cdgas', n)
     return
