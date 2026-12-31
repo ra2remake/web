@@ -198,7 +198,8 @@ export class Mixer {
   private readonly eva = new Announcements()
   private readonly looping = new Map<string, Playback>()
   private readonly scheduled: { name: string; at: Point; due: number }[] = []
-  private seat: number
+  // Overview and seat one share a backing player but not an EVA queue.
+  private focus: number
   constructor(
     private readonly game: Client,
     private readonly media: Media,
@@ -206,7 +207,7 @@ export class Mixer {
     private readonly volume: () => number,
     private readonly audio: AudioOutput = { context: output, load: buffer },
   ) {
-    this.seat = game.player
+    this.focus = game.focus
   }
   private now() {
     return this.audio.now?.() ?? performance.now()
@@ -239,7 +240,7 @@ export class Mixer {
     this.eva.reset()
     this.until.clear()
     this.scheduled.length = 0
-    this.seat = this.game.player
+    this.focus = this.game.focus
   }
   private async start(
     item: Playback,
@@ -263,7 +264,7 @@ export class Mixer {
       if (!this.active.has(item)) return
       if (
         this.muted ||
-        this.game.player !== this.seat ||
+        this.game.focus !== this.focus ||
         (!loop && item.bus === 'world' && this.now() - started > 550)
       ) {
         done()
@@ -301,7 +302,7 @@ export class Mixer {
     return (this.volume() / 100) * level[bus] * ((group?.volume ?? 100) / 100) * space.gain
   }
   private announce() {
-    if (this.muted || this.seat !== this.game.player) return
+    if (this.muted || this.focus !== this.game.focus) return
     for (const item of this.active) if (item.bus === 'eva') return
     const book = this.game.sprites.sounds?.eva[this.game.budget.faction]
     if (!book) return
@@ -314,7 +315,7 @@ export class Mixer {
   }
   readonly play: SoundSink = (name, options = {}) => {
     if (!name || this.muted) return
-    if (this.seat !== this.game.player) this.reset()
+    if (this.focus !== this.game.focus) this.reset()
     if (options.delay && options.at) {
       if (this.scheduled.length >= 64) this.scheduled.shift()
       this.scheduled.push({
@@ -363,7 +364,7 @@ export class Mixer {
   // At most one continuous instance per sample group. Follow the nearest
   // audible source and stop it when it leaves sight, even if no event fires.
   loops(sources: ReadonlyMap<string, Point>) {
-    if (this.seat !== this.game.player || this.muted) {
+    if (this.focus !== this.game.focus || this.muted) {
       this.reset()
       return
     }

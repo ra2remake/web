@@ -1,3 +1,4 @@
+import { alliedStarts } from '@ra2remake/engine/apps/lobby.js'
 import { matchBots } from '@ra2remake/mechanics/apps/bot-catalog.js'
 import type { BotModule } from '@ra2remake/game/apps/controllers.js'
 import { mapEnabled } from '@ra2remake/game/apps/maps.js'
@@ -108,7 +109,7 @@ function exitOnline() {
   front()
 }
 async function start(
-  { params, entry, seed, auto, catalog, plan, media, colors, strategies }: Setup,
+  { params, entry, seed, auto, catalog, plan, media, colors, strategies, randomSlots }: Setup,
   review?: string,
   file?: Archive,
   network?: { session: OnlineLobby; start: Start },
@@ -147,7 +148,22 @@ async function start(
       get('ground').then((r) => r.arrayBuffer()),
       get('art').then((r) => r.arrayBuffer()),
     ])
-    const result = buildWorld(recipe, entry, battleSettings(params), { list: catalog, plan })
+    const settings = battleSettings(params)
+    // Only now are the actual waypoints available. The preview may still be
+    // loading. Network, save and replay launches already carry resolved slots.
+    if (!file && !network && randomSlots?.some(Boolean) && recipe.field.starts.length === entry.players) {
+      settings.positions = alliedStarts(
+        settings.positions,
+        settings.teams,
+        randomSlots,
+        recipe.field.starts,
+        seed,
+        entry.problemSlot,
+      )
+      params = new URLSearchParams(params)
+      params.set('slots', settings.positions.join(','))
+    }
+    const result = buildWorld(recipe, entry, settings, { list: catalog, plan })
     if (review !== undefined) colors = [...teamColors]
     const lighting = review === undefined ? result.landscape.lighting : undefined
     const types = matchBots(

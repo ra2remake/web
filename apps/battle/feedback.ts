@@ -79,8 +79,13 @@ export function reply(game: Client, action: Response, units = game.owned, target
   }
   if (action === 'select') game.sound('select', { bus: 'ui' })
 }
-export function announce(g: Client, id: string, priority = 1, cooldown = 1400) {
+// The overview can inspect every house, including private rows. Only
+// explicit battlefield-wide lines may be heard without a selected seat.
+function broadcast(g: Client, id: string, priority = 1, cooldown = 1400) {
   if (id) g.sound(id, { bus: 'eva', priority, cooldown })
+}
+export function announce(g: Client, id: string, priority = 1, cooldown = 1400) {
+  if (g.focus !== 0) broadcast(g, id, priority, cooldown)
 }
 export function globalSound(g: Client, key: string, at?: Point) {
   const name = g.sprites.sounds?.globals[key]
@@ -197,7 +202,7 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
       globalSound(g, 'sell', f)
       break
     case 'player:defeated':
-      if (!ours) announce(g, 'playerdefeated', 2)
+      if (!ours) broadcast(g, 'playerdefeated', 2)
       break
     case 'building:captured':
       if (ours)
@@ -258,11 +263,11 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
       break
     }
     case 'bridge:repaired':
-      announce(g, 'bridgerepaired')
+      broadcast(g, 'bridgerepaired')
       globalSound(g, 'repairbridge', f)
       break
     case 'ability:charging':
-      if (detected[f.unit]) announce(g, detected[f.unit]!, 2, 3000)
+      if (detected[f.unit]) broadcast(g, detected[f.unit]!, 2, 3000)
       break
     case 'ability:ready':
       announce(
@@ -280,7 +285,7 @@ function notice(g: Client, f: Extract<Signal, { type: 'battle:notice' }>) {
     case 'ability:activated': {
       const reveal = f.unit === 'scan' && g.budget.faction === 'yuri'
       const line = launched[f.unit]
-      if (!reveal && line && g.sprites.sounds?.eva[g.budget.faction]?.[line]) announce(g, line, 3)
+      if (!reveal && line && g.sprites.sounds?.eva[g.budget.faction]?.[line]) broadcast(g, line, 3)
       const name = reveal ? 'psychicrevealactivate' : launchSounds[f.unit]
       if (name) g.sound(name)
       break
@@ -315,7 +320,7 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
       return
     case 'game:ended': {
       if (g.focus === 0) {
-        announce(g, 'battlecontrolterminated', 4)
+        broadcast(g, 'battlecontrolterminated', 4)
         return
       }
       const result = g.view.info.outcome
@@ -433,12 +438,12 @@ export function signalSound(g: Client, f: Signal, lethal = false) {
 }
 
 export function changedUnit(g: Client, r: Row, old?: Row) {
+  const ours = g.focus !== 0 && r.owner === g.player && r.own
   const d = g.catalog[r.type]!,
     c = r.combat!,
     prev = old?.combat
   if (!prev) {
-    if (r.own && !building(d) && !g.tag(r.type, 'global-creation'))
-      localSound(g, r.type, 'createsound', r)
+    if (ours && !building(d) && !g.tag(r.type, 'global-creation')) localSound(g, r.type, 'createsound', r)
     return
   }
   if ((prev.diving && c.surfaced) || (prev.surfaced && c.diving)) globalSound(g, 'cloak', r)
@@ -456,11 +461,11 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
     if (cue) g.sound(cue, { at: r })
   }
   if (r.own && c.rank > prev.rank) {
-    announce(g, 'unitpromoted', 2, 2200)
+    if (ours) announce(g, 'unitpromoted', 2, 2200)
     globalSound(g, c.rank === 2 ? 'upgradeelite' : 'upgradeveteran', r)
   }
   if (c.disabled !== prev.disabled) {
-    if (r.own) {
+    if (ours) {
       if (g.tag(r.type, 'robot'))
         announce(g, c.disabled ? 'robottanksoffline' : 'robottanksbackonline', 2, 10000)
       else if (d.powered && g.tag(r.type, 'guard') && c.disabled)
@@ -477,7 +482,7 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
   } else if (prev.deployed !== c.deployed)
     localSound(g, r.type, c.deployed ? 'deploysound' : 'undeploysound', r)
   if (prev.parked !== c.parked) localSound(g, r.type, c.parked ? 'auxsound2' : 'auxsound1', r)
-  if (prev.passengers > 0 && !c.passengers && r.own && g.tag(r.type, 'garrison'))
+  if (prev.passengers > 0 && !c.passengers && ours && g.tag(r.type, 'garrison'))
     announce(g, 'structureabandoned')
   if (prev.passengers !== c.passengers)
     localSound(
@@ -494,7 +499,7 @@ export function changedUnit(g: Client, r: Row, old?: Row) {
   }
   if (old && (old.x !== r.x || old.y !== r.y) && isWater(g, r) !== isWater(g, old))
     localSound(g, r.type, isWater(g, r) ? 'enterwatersound' : 'leavewatersound', r)
-  if (r.own && old && old.hp < r.maxHp && r.hp === r.maxHp) {
+  if (ours && old && old.hp < r.maxHp && r.hp === r.maxHp) {
     if (old.own?.status?.repairing) {
       announce(g, 'structurerepaired')
     } else if (old.own?.status?.mission?.kind === 'service') announce(g, 'unitrepaired')

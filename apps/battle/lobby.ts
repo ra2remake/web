@@ -72,6 +72,7 @@ export interface Setup {
   seed: number
   auto: boolean
   strategies?: string[]
+  randomSlots?: boolean[]
 }
 export class Lobby {
   private network: ReadonlySet<string> | undefined
@@ -922,6 +923,7 @@ export class Lobby {
       entry,
       seed: input('seed').valueAsNumber,
       auto: !players.includes('human'),
+      ...(!this.network ? { randomSlots: ids.map((id) => positions[id - 1] === '?') } : {}),
       strategies: players.map((id) => (id === 'human' ? 'manual' : id)),
       colors: [colors[0]!, ...seats.map((s) => s.color)],
     }

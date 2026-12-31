@@ -8,13 +8,16 @@ type RadarView = Pick<
   'rules' | 'catalog' | 'budget' | 'sight' | 'shroud' | 'colors' | 'view' | 'signals' | 'alerts' | 'time'
 >
 
-type Alarm = Point & { tick: number; priority: number; retired?: boolean }
-// RA2/YR radar events remain visible for 200 logic frames. Further
-// hits within eight cells are suppressed for 400 frames from the first.
-const visibleTicks = 200,
+type Alarm = Point & { tick: number; radius: number; priority: number; retired?: boolean }
+// The 200-frame visibility countdown starts when the box has settled.
+// More distant hits have a longer approach, even for the same unit type.
+const holdTicks = 200,
   suppressionTicks = 400,
   maxAlerts = 6
+const approach = (radius: number) => Math.ceil((radius - 8) / 0.7)
+
 export class RadarAlerts {
+  offset = (_: Point) => 0
   private entries: Alarm[] = []
   revision = 0
   clear() {
@@ -35,11 +38,14 @@ export class RadarAlerts {
       if (!replace) return
       replace.retired = true
     }
-    this.entries.push({ x, y, tick, priority })
+    const radius = (important ? 56 : 30) + Math.min(74, this.offset({ x, y }))
+    this.entries.push({ x, y, tick, priority, radius })
     this.revision++
   }
   active(tick: number) {
-    return this.entries.filter((a) => !a.retired && tick >= a.tick && tick - a.tick < visibleTicks)
+    return this.entries.filter(
+      (a) => !a.retired && tick >= a.tick && tick - a.tick < approach(a.radius) + holdTicks,
+    )
   }
 }
 
@@ -51,13 +57,20 @@ export function drawAlarm(
   y: number,
   age: number,
   important = true,
+  start = important ? 56 : 30,
 ) {
-  const radius = Math.max(8, (important ? 49 : 30) - 1.2 * age) / Math.SQRT2
+  const travel = approach(start)
+  if (age < 0 || age >= travel + holdTicks) return
+  const progress = Math.min(1, age / travel)
+  // Fit a whole number of quarter turns at roughly 0.05 radians/tick.
+  // Ease into the final upright square, then pulse only its colour.
+  const quarter = Math.PI / 2
+  const angle = Math.round((travel * 0.05) / quarter) * quarter
+  const radius = (8 + (start - 8) * (1 - progress) ** 2) / Math.SQRT2
   c.save()
   c.translate(x, y)
   c.scale(c.canvas.height / 112, c.canvas.height / 112)
-  c.rotate(age * 0.05)
-  c.globalAlpha = Math.min(1, (visibleTicks - age) / 20)
+  c.rotate(progress < 1 ? angle * progress : 0)
   c.lineWidth = 2.4
   c.strokeStyle = '#310405bb'
   c.strokeRect(-radius, -radius, radius * 2, radius * 2)
@@ -88,6 +101,16 @@ export class Radar {
     private readonly transform: { scale: number; dx: number; dy: number },
     private readonly iso: (p: Point) => Point,
   ) {
+    game.alerts.offset = (at) => {
+      const p = iso(at)
+      return (
+        Math.max(
+          Math.abs(transform.dx + p.x * transform.scale - target.width / 2),
+          Math.abs(transform.dy + p.y * transform.scale * 2 - target.height / 2),
+        ) *
+        (112 / target.height)
+      )
+    }
     this.minerals.width = this.terrain.width = this.contacts.width = target.width
     this.minerals.height = this.terrain.height = this.contacts.height = target.height
   }
@@ -285,7 +308,7 @@ export class Radar {
       c.setTransform(1, 0, 0, 1, 0, 0)
       for (const a of alerts) {
         const p = this.iso(a)
-        drawAlarm(c, dx + p.x * scale, dy + p.y * scale * 2, game.time - a.tick, !!a.priority)
+        drawAlarm(c, dx + p.x * scale, dy + p.y * scale * 2, game.time - a.tick, !!a.priority, a.radius)
       }
     }
   }
