@@ -128,6 +128,22 @@ export function temporalBeam(c: Context, a: Point, b: Point, age: number) {
 // refraction. Reuse the small readback surface across frames and beams.
 let strip: Context | undefined
 function magneticStrip(c: Context, start: number, length: number, age: number, color: string) {
+  // An offscreen beam must not force a synchronous GPU readback. Check
+  // both ends and the skew of the full eight-pixel band in device pixels.
+  const transform = c.getTransform()
+  const x = transform.e + transform.a * start,
+    y = transform.f + transform.b * start
+  const endX = x + transform.a * length,
+    endY = y + transform.b * length
+  const padX = Math.abs(transform.c) * 4 + 1,
+    padY = Math.abs(transform.d) * 4 + 1
+  if (
+    Math.max(x, endX) < -padX ||
+    Math.min(x, endX) > c.canvas.width + padX ||
+    Math.max(y, endY) < -padY ||
+    Math.min(y, endY) > c.canvas.height + padY
+  )
+    return
   const width = Math.ceil(length)
   if (!strip) strip = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
   const scratch = strip.canvas
@@ -135,7 +151,7 @@ function magneticStrip(c: Context, start: number, length: number, age: number, c
     scratch.width = Math.ceil((width + 3) / 256) * 256
     scratch.height = 8
   }
-  const inverse = c.getTransform().inverse()
+  const inverse = transform.inverse()
   if (!Number.isFinite(inverse.a)) return
   strip.setTransform(1, 0, 0, 1, 3 - start, 4)
   strip.transform(inverse.a, inverse.b, inverse.c, inverse.d, inverse.e, inverse.f)

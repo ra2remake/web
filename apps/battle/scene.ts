@@ -4,7 +4,7 @@ import { SpriteLayer } from './sprite-layer.js'
 import { paintCrater } from './scars.js'
 import { Markers } from './markers.js'
 import { coarseClip } from '@ra2remake/view/apps/render/viewport.js'
-import { contains } from '@ra2remake/view/apps/render/isometric.js'
+import { contains, viewBounds } from '@ra2remake/view/apps/render/isometric.js'
 import { tr } from '@ra2remake/view/mods/language.js'
 import { isWater, fx } from './particles.js'
 import { drawPlans } from './plans.js'
@@ -37,11 +37,10 @@ import { oreKey, wallMask } from '@ra2remake/view/apps/render/terrain.js'
 import type { Cover } from '@ra2remake/view/apps/render/relief.js'
 import { actorDepth, paintOwner } from '@ra2remake/view/apps/render/poses.js'
 export { wallMask }
-interface Draw {
+type Draw = {
   depth: number
   cover?: Cover | undefined
-  paint: () => void
-}
+} & ({ sprite: Sprite } | { paint: () => void })
 export class Scene {
   readonly land: Land
   readonly ctx: CanvasRenderingContext2D
@@ -290,26 +289,62 @@ export class Scene {
       for (let y = r.y; y < r.y + d.height; y++) if (this.traffic.has(x + y * w)) return true
     return false
   }
+  private sampled: Client['view']['rows'] | undefined
+  private guard: ReturnType<typeof coarseClip> | undefined
+  private readonly nearby: Row[] = []
+  private readonly poses: Sprite[] = []
+  private sampleTime = -1
+  private sampleAlpha = -1
   private collect() {
     const { land, game: g } = this
     const clip = coarseClip(land)
-    this.walls.clear()
+    const guard = this.guard
+    // Several renders can use the same publication. Keep a small margin
+    // while scrolling, and still check the exact viewport on every frame.
+    // Beam sources are global even if both endpoints are outside the crop.
+    if (
+      this.sampled !== g.view.rows ||
+      !guard ||
+      clip.left < guard.left ||
+      clip.top < guard.top ||
+      clip.right > guard.right ||
+      clip.bottom > guard.bottom
+    ) {
+      // Preview and remote adapters may edit an array in place. Only
+      // retain the engine's immutable publication across renders.
+      this.sampled = Object.isFrozen(g.view.rows) ? g.view.rows : undefined
+      this.walls.clear()
+      this.links.length = this.nearby.length = this.poses.length = 0
+      const region = (this.guard = coarseClip(land, 360))
+      for (const row of g.view.rows) {
+        if (row.combat?.tractor || row.combat?.designating) this.links.push(row)
+        if (row.combat?.inbound || contains(region, (row.x - row.y) * 30, (row.x + row.y) * 15))
+          this.nearby.push(row)
+      }
+    }
     this.picked = undefined
     this.roster.length = 0
-    this.links.length = 0
     this.painted.clear()
     this.trafficReady = false
-    for (const row of g.view.rows) {
-      // A beam can cross the viewport with its source outside it.
-      if (row.combat?.tractor || row.combat?.designating) this.links.push(row)
+    for (const row of this.links) {
       const mark = row.combat?.designating
       if (mark)
         this.painted.set(
           mark.target,
           designationTint(this.now - mark.start, g.sprites.trace(mark.weapon)?.targetColorAdd),
         )
+    }
+    // Pausing freezes the world, not the camera or the factory doors.
+    if (this.sampleTime !== this.now || this.sampleAlpha !== this.alpha) {
+      this.poses.length = 0
+      this.sampleTime = this.now
+      this.sampleAlpha = this.alpha
+    }
+    for (let i = 0; i < this.nearby.length; i++) {
+      const row = this.nearby[i]!
       if (!row.combat?.inbound && !contains(clip, (row.x - row.y) * 30, (row.x + row.y) * 15)) continue
-      const current = this.sprite(row)
+      let current = this.poses[i]
+      if (!current || current.open || current.roof) current = this.poses[i] = this.sprite(row)
       if (
         land.inView(current.pos) ||
         (current.lift > 0 && land.inView({ x: current.pos.x, y: current.pos.y - current.lift }))
@@ -323,7 +358,8 @@ export class Scene {
     const { game: g, ctx: c, land } = this
     if (!g.build) this.placement = undefined
     land.begin(c)
-    this.markers.begin((land.zoom * land.canvas.width) / Math.max(1, land.width))
+    const bounds = viewBounds(land, 4)
+    this.markers.begin((land.zoom * land.canvas.width) / Math.max(1, land.width), bounds)
 
     for (const { key, pos, at } of land.visibleAttached)
       if (land.inView(pos) && !isWater(g, at))
@@ -412,6 +448,7 @@ export class Scene {
     // direct Canvas painting to preserve the original back-to-front order.
     const layer = this.layer.begin(c, this.roster.length)
     this.markers.layer = g.sprites.layer = g.ground.layer = layer
+    g.sprites.clip = g.ground.clip = bounds
     try {
       const ore = g.knownOre
       for (const { key, pos: p } of land.visibleOre) {
@@ -621,7 +658,7 @@ export class Scene {
         queue.push({
           depth: actorDepth(g, sprite, this.now) + 15 * land.level(r),
           cover: air ? land.cover(r, d.width, d.height, sprite.lift) : cover,
-          paint: () => this.actor(visible),
+          sprite: visible,
         })
       }
       if (this.routes.size) {
@@ -697,7 +734,8 @@ export class Scene {
       queue.sort((a, b) => a.depth - b.depth)
       for (const item of queue) {
         if (item.cover) this.clip(item.cover, layer)
-        item.paint()
+        if ('sprite' in item) this.actor(item.sprite)
+        else item.paint()
         if (item.cover) this.unclip(layer)
       }
       // Keep emission order when two launch rails overlap in projection.
@@ -710,6 +748,7 @@ export class Scene {
         for (let i = 0; i < plume.layers; i++) fx(c, g, p, plume.name, this.now - plume.tick)
       }
     } finally {
+      g.sprites.clip = g.ground.clip = undefined
       this.markers.layer = g.sprites.layer = g.ground.layer = undefined
       layer?.end()
     }

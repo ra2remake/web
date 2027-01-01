@@ -2,6 +2,7 @@ import type { SpriteLayer } from './sprite-layer.js'
 import { SpriteImage, surfaceOf, type Bitmap } from './bitmap.js'
 import type { Pixels } from '@ra2remake/view/apps/render/textures.js'
 import { SpriteBank, colors } from '@ra2remake/view/apps/render/textures.js'
+import { overlaps } from '@ra2remake/view/apps/render/isometric.js'
 import type { MapLighting } from '@ra2remake/view/apps/bridge.js'
 export { colors }
 export class Textures extends SpriteBank<CanvasRenderingContext2D, Bitmap> {
@@ -12,10 +13,30 @@ export class Textures extends SpriteBank<CanvasRenderingContext2D, Bitmap> {
   flush() {
     this.output.layer?.flush()
   }
+  // A local rotation cannot be queued in a world-axis batch. Finish
+  // earlier sprites with the original camera and draw this one directly.
+  rotated(c: CanvasRenderingContext2D, key: string, x: number, y: number, angle: number, owner: number) {
+    const layer = this.output.layer
+    const bounds = this.clip
+    layer?.flush()
+    c.save()
+    try {
+      this.layer = this.clip = undefined
+      c.translate(x, y)
+      c.rotate(angle)
+      return this.draw(c, key, 0, 0, owner)
+    } finally {
+      c.restore()
+      this.clip = bounds
+      this.layer = layer
+    }
+  }
   // Air shadows and the submerged tint share a few fixed colours.
   // These ellipses must stay between their neighbouring sprite commands.
   private readonly discs = new Map<string, HTMLCanvasElement>()
   ellipse(c: CanvasRenderingContext2D, x: number, y: number, rx: number, ry: number, color: string) {
+    if (this.clip && !overlaps(this.clip, x - rx, y - ry, rx * 2, ry * 2))
+      return this.output.layer?.culled()
     if (!this.output.layer) {
       c.save()
       c.fillStyle = color
@@ -50,13 +71,15 @@ export class Textures extends SpriteBank<CanvasRenderingContext2D, Bitmap> {
     sy: number,
   ) {
     const id = this.frame(key, tick),
-      item = this.index.frames[id],
-      image = super.image(id)
-    if (!item || !image) return
+      item = this.index.frames[id]
+    if (!item) return
     const left = x + item[2] * sx,
       top = y + item[3] * sy,
-      w = image.width * sx,
-      h = image.height * sy
+      w = item[0] * sx,
+      h = item[1] * sy
+    if (this.clip && !overlaps(this.clip, left, top, w, h)) return this.output.layer?.culled()
+    const image = super.image(id)
+    if (!image) return
     if (this.output.layer) this.output.layer.blit(image, left, top, w, h)
     else c.drawImage(surfaceOf(image), left, top, w, h)
   }
@@ -129,6 +152,9 @@ export class Textures extends SpriteBank<CanvasRenderingContext2D, Bitmap> {
         blit(ctx, image, x, y) {
           if (output.layer) output.layer.blit(image, x, y)
           else ctx.drawImage(surfaceOf(image), x, y)
+        },
+        culled() {
+          output.layer?.culled()
         },
         release(source) {
           if (source instanceof HTMLCanvasElement) return

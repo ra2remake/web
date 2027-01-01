@@ -141,11 +141,11 @@ export function paintMobile(
     const radians = missile.pitch === undefined ? undefined : (missile.pitch * Math.PI) / 2
     const horizontal = radians === undefined ? 4 * t * (1 - t) : Math.cos(radians)
     const vertical = radians === undefined ? 1 - 2 * t : (Math.sqrt(3) / 2) * Math.sin(radians)
-    c.save()
-    c.translate(x, y)
-    c.rotate(Math.atan2((horizontal * Math.sin(angle)) / 2 - vertical, horizontal * Math.cos(angle)))
-    drawn = b.draw(c, flight.projectile + ':dir4', 0, 0, paintOwner(r))
-    c.restore()
+    const rotation = Math.atan2(
+      (horizontal * Math.sin(angle)) / 2 - vertical,
+      horizontal * Math.cos(angle),
+    )
+    drawn = b.rotated(c, flight.projectile + ':dir4', x, y, rotation, paintOwner(r))
   }
   if (!drawn) drawn = b.draw(c, pose.key, x, y, paintOwner(r), pose.frame)
   if ((r.combat?.warming || r.combat?.burstIndex) && g.catalog[r.type]!.group === 'naval') {
@@ -164,11 +164,7 @@ export function paintMobile(
       const t = !r.combat.warming ? 1 : Math.min(1, Math.max(0, (now - start) / salvo.windup))
       for (let i = r.combat.burstIndex ?? 0; i < salvo.burst; i++) {
         const port = x + 10 * (i - (salvo.burst - 1) / 2)
-        c.save()
-        c.translate(port, y - 6 - 14 * t)
-        c.rotate((-Math.PI / 2) * t)
-        b.draw(c, rocket + ':dir4', 0, 0, paintOwner(r))
-        c.restore()
+        b.rotated(c, rocket + ':dir4', port, y - 6 - 14 * t, (-Math.PI / 2) * t, paintOwner(r))
         glow(c, { x: port, y: y - 7 }, 5 + 7 * t, '#ffaa4f', 0.65 * t)
       }
     }

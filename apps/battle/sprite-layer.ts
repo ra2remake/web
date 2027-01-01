@@ -11,6 +11,7 @@ export class SpriteLayer {
   private readonly retired: SpriteImage[] = []
   private target: CanvasRenderingContext2D | undefined
   private passes = 0
+  private omitted = 0
   private active = false
   constructor(
     readonly mode: 'auto' | 'canvas' | 'webgl' = 'auto',
@@ -53,6 +54,11 @@ export class SpriteLayer {
   blit(image: Bitmap, x: number, y: number, w = image.width, h = image.height) {
     this.commands.add(image, x, y, w, h, this.target!.globalAlpha)
   }
+  // The renderer threshold uses the original batch size. Culling a
+  // neighbouring sprite must not change the filtering of a visible one.
+  culled() {
+    this.omitted++
+  }
   retire(source: SpriteImage) {
     this.retired.push(source)
   }
@@ -64,8 +70,10 @@ export class SpriteLayer {
     const ctx = this.target
     if (!ctx) return
     this.commands.finish()
+    const size = this.commands.size + this.omitted
+    this.omitted = 0
     if (!this.commands.size) return
-    if (this.accelerator && this.passes < 3 && (this.mode === 'webgl' || this.commands.size >= 96)) {
+    if (this.accelerator && this.passes < 3 && (this.mode === 'webgl' || size >= 96)) {
       try {
         this.accelerator.draw(ctx, this.commands)
         this.passes++

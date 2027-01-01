@@ -1,29 +1,50 @@
 import { language, tr } from '@ra2remake/view/mods/language.js'
 import { type Client, countryName, select } from './client.js'
 
-// Count the actual owners on the current frame, including captured factories.
-// Keep a zero column for each map technology even after it has been destroyed.
-export function inventory(game: Pick<Client, 'rules' | 'view' | 'catalog'>) {
-  const { rules, view, catalog } = game
+type Inventory = Pick<Client, 'rules' | 'view' | 'catalog'>
+
+// Classify a product once per match. A busy observer can see thousands
+// of rows, most of which cannot affect any column of the scoreboard.
+function columnsOf({ rules, catalog }: Inventory) {
   const sites = new Set<string>()
-  const counts = new Map<number, Map<string, number>>()
-  for (const id of rules.map.players) counts.set(id, new Map())
+  const columns = new Map<string, { keys: string[]; site: boolean }>()
   for (const { type } of rules.map.spawns)
     if (rules.units[type]?.tags.includes('tech-site')) sites.add(type)
-  for (const { owner, type, combat } of view.rows) {
-    if (combat?.missile) continue
+  for (const [type, product] of Object.entries(catalog)) {
     const tags = rules.units[type]?.tags
     if (!tags) continue
-    const site = tags.includes('tech-site')
-    if (site) sites.add(type)
-    const house = counts.get(owner)
-    if (!house) continue
-    const product = catalog[type]!
+    const keys: string[] = []
     if ((tags.includes('miner') && !tags.includes('worker')) || tags.includes('slave-mine'))
-      house.set('miner', (house.get('miner') ?? 0) + 1)
-    if (product.producers.includes('vehicle')) house.set('factory', (house.get('factory') ?? 0) + 1)
-    if (product.provides.includes('tech')) house.set('lab', (house.get('lab') ?? 0) + 1)
-    if (site) house.set(type, (house.get(type) ?? 0) + 1)
+      keys.push('miner')
+    if (product.producers.includes('vehicle')) keys.push('factory')
+    if (product.provides.includes('tech')) keys.push('lab')
+    const site = tags.includes('tech-site')
+    if (site) keys.push(type)
+    if (keys.length) columns.set(type, { keys, site })
+  }
+  return { sites, columns, catalog }
+}
+
+const inventories = new WeakMap<Inventory['rules'], ReturnType<typeof columnsOf>>()
+
+// Always count live owners, including captured factories. Retain a
+// column for each original map technology even after its destruction.
+export function inventory(game: Inventory) {
+  const { rules, view, catalog } = game
+  let schema = inventories.get(rules)
+  if (!schema || schema.catalog !== catalog) {
+    schema = columnsOf(game)
+    if (Object.isFrozen(rules) && Object.isFrozen(catalog)) inventories.set(rules, schema)
+  }
+  const sites = new Set(schema.sites)
+  const counts = new Map<number, Map<string, number>>()
+  for (const id of rules.map.players) counts.set(id, new Map())
+  for (const r of view.rows) {
+    const column = schema.columns.get(r.type)
+    if (!column || r.combat?.missile) continue
+    if (column.site) sites.add(r.type)
+    const house = counts.get(r.owner)
+    if (house) for (const key of column.keys) house.set(key, (house.get(key) ?? 0) + 1)
   }
   return { sites, counts }
 }

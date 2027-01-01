@@ -72,6 +72,10 @@ export class Panel {
   private shown = -1
   private lastCashSound = -Infinity
   private menu = ''
+  private lastView?: Client['view']
+  private lastBudget?: Client['budget']
+  private lastTools = ''
+  private readonly idleIcons = new Map<string, string>()
   private publicState = ''
   private lastChoice = ''
   private previousRows: readonly Row[] = []
@@ -200,7 +204,14 @@ export class Panel {
       this.lastSeat = ''
     }
     const seat = String(g.focus)
-    if (this.lastSeat !== seat || g.time < this.lastTick || g.time > this.lastTick + g.rules.tickRate) {
+    const reset =
+      this.lastSeat !== seat || g.time < this.lastTick || g.time > this.lastTick + g.rules.tickRate
+    // Selection and edge scrolling can refresh the panel several times
+    // per published state. Cash and production sweeps animate separately.
+    const fresh = reset || this.lastTick !== g.time || this.lastView !== g.view || this.lastBudget !== h
+    this.lastView = g.view
+    this.lastBudget = h
+    if (reset) {
       this.funds = new DisplayValue(h.credits - (g.observer ? 0 : stagedCost(h, 0)), performance.now())
       this.shown = -1
       this.menu = ''
@@ -225,36 +236,38 @@ export class Panel {
         element(id)?.toggleAttribute('inert', g.auto || g.match.ended)
     }
     if (this.shown < 0) this.animate(performance.now())
-    update('clock', clock(g.time, g.rules.tickRate))
-    update('power', h.demand + ' / ' + h.supply)
-    const max = Math.max(h.demand, h.supply, 100) * 1.17
-    element('supply').style.width = (100 * h.supply) / max + '%'
-    element('demand').style.left = (100 * h.demand) / max + '%'
-    element('supply').closest('.energy')?.classList.toggle('low', h.low)
-    update(
-      'status',
-      g.match.replay
-        ? tr('录像视角')
-        : g.observer
-          ? tr('观战中')
-          : h.eliminated
-            ? tr('已淘汰')
-            : h.low
-              ? tr('电力不足')
-              : tr('手动指挥'),
-    )
-    update(
-      'harvest',
-      h.passiveIncome
-        ? tr('收入 {0}', number(h.harvested + h.passiveIncome))
-        : tr('采集 {0}', number(h.harvested)),
-    )
-    update('kills', tr('击毁 {0}', h.killed))
-    update(
-      'radarText',
-      h.storm === 'active' ? tr('闪电风暴干扰') : h.low ? tr('电力不足') : tr('雷达未连接'),
-    )
-    element('standby').hidden = h.radar && h.storm !== 'active'
+    if (fresh) {
+      update('clock', clock(g.time, g.rules.tickRate))
+      update('power', h.demand + ' / ' + h.supply)
+      const max = Math.max(h.demand, h.supply, 100) * 1.17
+      element('supply').style.width = (100 * h.supply) / max + '%'
+      element('demand').style.left = (100 * h.demand) / max + '%'
+      element('supply').closest('.energy')?.classList.toggle('low', h.low)
+      update(
+        'status',
+        g.match.replay
+          ? tr('录像视角')
+          : g.observer
+            ? tr('观战中')
+            : h.eliminated
+              ? tr('已淘汰')
+              : h.low
+                ? tr('电力不足')
+                : tr('手动指挥'),
+      )
+      update(
+        'harvest',
+        h.passiveIncome
+          ? tr('收入 {0}', number(h.harvested + h.passiveIncome))
+          : tr('采集 {0}', number(h.harvested)),
+      )
+      update('kills', tr('击毁 {0}', h.killed))
+      update(
+        'radarText',
+        h.storm === 'active' ? tr('闪电风暴干扰') : h.low ? tr('电力不足') : tr('雷达未连接'),
+      )
+      element('standby').hidden = h.radar && h.storm !== 'active'
+    }
     for (const id of ['sell', 'repair']) button(id).classList.toggle('active', g.tool === id)
     update(
       'pause',
@@ -274,11 +287,16 @@ export class Panel {
       button(key).classList.toggle('active', enabled)
     update('sound', g.quiet ? tr('静音') : tr('音效'))
     this.squads()
-    this.countdown()
-    if (!g.focus) this.standings.sync(g)
-    else {
-      this.catalog()
-      this.progress()
+    if (fresh) this.countdown()
+    if (!g.focus) {
+      if (fresh) this.standings.sync(g)
+    } else {
+      const tools = [g.tab, g.build, g.launcher, g.tool, this.touch.matches].join('|')
+      if (fresh || tools !== this.lastTools) {
+        this.lastTools = tools
+        this.catalog()
+      }
+      if (fresh) this.progress()
     }
     this.selected()
   }
@@ -416,19 +434,14 @@ export class Panel {
           g.rules.units[a]!.cost - g.rules.units[b]!.cost ||
           (a < b ? -1 : a > b ? 1 : 0),
       )
+    const hasMcv = !types.length && g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
     const needsBarracks =
       !types.length && g.tab === 1 && g.view.rows.some((r) => r.own && g.tag(r.type, 'yard'))
-    const key = [
-      g.tab,
-      needsBarracks,
-      h.eliminated,
-      ...h.spyTech,
-      g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv')),
-      ...types,
-    ].join('|')
+    const key = [g.tab, needsBarracks, h.eliminated, ...h.spyTech, hasMcv, ...types].join('|')
     if (this.menu !== key) {
       this.menu = key
       this.icons.clear()
+      this.idleIcons.clear()
       this.sweeps.clear()
       const grid = element('catalog')
       grid.replaceChildren()
@@ -483,7 +496,7 @@ export class Panel {
           ? tr('玩家已被淘汰')
           : g.rules.map.match?.front
             ? tr('请在步兵或载具页生产部队')
-            : g.view.rows.some((r) => r.own && g.tag(r.type, 'mcv'))
+            : hasMcv
               ? this.touch.matches
                 ? tr('选中基地车，点击部署')
                 : tr('选择基地车，按 D 展开')
@@ -502,22 +515,27 @@ export class Panel {
       const d = g.catalog[id]!,
         list = h.queues[d.group as Lane],
         job = list.find((t) => t.type === id)
-      const label = g.label(id) + (startsVeteran(h, d) ? tr(' · 老兵') : '')
+      const veteran = startsVeteran(h, d)
       const atLimit = h.locked[id] === 'BUILD_LIMIT' || h.locked[id] === 'NO_PAD'
       const blocked = building(d) && list.length > 0 && !job
+      const full = !building(d) && (atLimit || list.length >= queueLimit(d.group as Lane))
+      const price = String(job?.cost ?? h.prices[id] ?? g.rules.units[id]!.cost)
+      // An inactive button has no advancing clock. Only touch the DOM
+      // on a transition, including a filled queue or a new price bonus.
+      if (!job) {
+        const face = [price, veteran, blocked, full, h.locked[id], g.build === id].join('|')
+        if (this.idleIcons.get(id) === face) continue
+        this.idleIcons.set(id, face)
+      } else this.idleIcons.delete(id)
+      const label = g.label(id) + (veteran ? tr(' · 老兵') : '')
       item.classList.toggle('blocked', blocked)
-      item.disabled = blocked
+      if (item.disabled !== blocked) item.disabled = blocked
       item.classList.toggle('limited', atLimit && !job && !blocked)
       item.toggleAttribute('data-queued', !!job)
       attribute(
         item,
         'aria-disabled',
-        String(
-          blocked ||
-            job?.offline ||
-            (!job?.paused && !building(d) && (atLimit || list.length >= queueLimit(d.group as Lane))) ||
-            (atLimit && !job),
-        ),
+        String(blocked || job?.offline || (!job?.paused && full) || (atLimit && !job)),
       )
       attribute(
         item,
@@ -528,7 +546,6 @@ export class Panel {
             ? label + (h.locked[id] === 'NO_PAD' ? tr(' · 停机位已满') : tr(' · 已达建造上限'))
             : label,
       )
-      const price = String(job?.cost ?? h.prices[id] ?? g.rules.units[id]!.cost)
       const priceTag = item.querySelector('.price')!
       if (priceTag.textContent !== price) priceTag.textContent = price
       const count = list.filter((t) => t.type === id).length,
@@ -598,6 +615,7 @@ export class Panel {
     if (this.menu !== key) {
       this.menu = key
       this.icons.clear()
+      this.idleIcons.clear()
       this.sweeps.clear()
       grid.replaceChildren()
       element('tip').hidden = true

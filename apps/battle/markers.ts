@@ -1,5 +1,6 @@
 import type { SpriteLayer } from './sprite-layer.js'
 import { StampList } from '@ra2remake/view/apps/render/stamps.js'
+import { overlaps, type Region } from '@ra2remake/view/apps/render/isometric.js'
 // Small reusable marks remove thousands of tiny vector operations in
 // large formations. They stay in world coordinates so camera transforms,
 // visibility, overlap and selection order are unchanged.
@@ -27,6 +28,7 @@ export class Markers {
   private cached = false
   private staged = false
   private scale = 1
+  private bounds: Region | undefined
   // Reuse a single overlay at display resolution. No downscaling and no
   // readback. Avoid a second surface for small formations or giant windows.
   beginOverlay(c: CanvasRenderingContext2D, actors: number) {
@@ -46,6 +48,7 @@ export class Markers {
     width: number,
     height: number,
   ) {
+    if (this.bounds && !overlaps(this.bounds, x, y, width, height)) return
     if (this.staged) this.list.add(image, x, y, width, height)
     else c.drawImage(image, x, y, width, height)
   }
@@ -101,7 +104,8 @@ export class Markers {
   private readonly medals = new Map<number, Stamp>()
   private readonly careIcons = new Map<string, Stamp>()
   private readonly shadows = new Map<number, Stamp>()
-  begin(scale: number) {
+  begin(scale: number, bounds?: Region) {
+    this.bounds = bounds
     const factor = Math.max(1, Math.min(4, Math.ceil(scale)))
     if (factor === this.scale) return
     this.scale = factor
@@ -161,6 +165,8 @@ export class Markers {
       })
       this.rings.set(key, image)
     }
+    if (this.bounds && !overlaps(this.bounds, x - width / 2, y - height / 2, width, height))
+      return this.layer?.culled()
     if (this.layer) this.layer.blit(image, x - width / 2, y - height / 2, width, height)
     else c.drawImage(image, x - width / 2, y - height / 2, width, height)
   }
@@ -177,6 +183,8 @@ export class Markers {
       })
       this.shadows.set(size, image)
     }
+    if (this.bounds && !overlaps(this.bounds, x - width / 2, y - height / 2, width, height))
+      return this.layer?.culled()
     if (this.layer) this.layer.blit(image, x - width / 2, y - height / 2, width, height)
     else c.drawImage(image, x - width / 2, y - height / 2, width, height)
   }
