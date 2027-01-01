@@ -2,6 +2,7 @@ import { RoomPanel } from './online-room.js'
 import { download } from './archive.js'
 import {
   defaultPort,
+  seatName,
   spectatorLimit,
   type LobbyMessage,
   type Room,
@@ -41,6 +42,12 @@ const errors: Record<string, string> = localTable(() => ({
   MISSING_MAP: tr('缺少房间所需的地图'),
   INCOMPATIBLE_RULES: tr('本地规则或地图数据与服务器不一致'),
   SEAT_NOT_OPEN: tr('该席位不开放'),
+  BOT_RULES_UNSUPPORTED: tr('比赛 Bot 不支持当前规则'),
+  BOT_REVOKED: tr('比赛 Bot 已撤销，请重新选择'),
+  BOT_PROVIDER_UNAVAILABLE: tr('比赛 Bot 服务暂不可用'),
+  BOT_VERSION_CONFLICT: tr('比赛 Bot 版本冲突'),
+  BOT_DIGEST_MISMATCH: tr('比赛 Bot 版本校验失败'),
+  BOT_SAVE_UNSUPPORTED: tr('比赛 Bot 不支持存档'),
   UNKNOWN_BOT: tr('服务器不支持这个 BOT'),
   NOT_PLAYING: tr('等待其他玩家'),
   RATE_LIMIT: tr('操作过快，请稍后再试'),
@@ -308,7 +315,12 @@ export class OnlinePanel {
         say(tr('已保存联机进度 · 第 {0} 帧', message.entry.tick))
         return
       case 'chat': {
-        const text = '[' + message.user + '] ' + message.text
+        const player = session.room?.seats.find((s) => s.user === message.user)
+        const text =
+          '[' +
+          (player ? seatName(session.room!.seats, player.player) : message.user) +
+          '] ' +
+          message.text
         if (this.loading) say(text, false, true)
         else {
           const log = element('netLog')
@@ -351,7 +363,8 @@ export class OnlinePanel {
     loading.hidden = wait.hidden && all.every((s) => s.progress === 100)
     const spectator = !this.session.own || !!this.session.own.defeated
     button('serverSave').hidden = spectator
-    button('serverSave').disabled = spectator || room.phase !== 'playing'
+    button('serverSave').disabled = spectator || !!room.saveDisabled || room.phase !== 'playing'
+    button('serverSave').title = room.saveDisabled ? reason(room.saveDisabled) : tr('联机存档')
     if (wait.hidden && loading.hidden) return
     for (const parent of [loading, wait]) {
       parent.replaceChildren(
@@ -359,7 +372,8 @@ export class OnlinePanel {
       )
       for (const s of all) {
         const row = line(
-          (room.audience.some((a) => a.user === s.user) ? tr('观战席') + ' · ' : '') + s.user,
+          (room.audience.some((a) => a.user === s.user) ? tr('观战席') + ' · ' : '') +
+            ('player' in s ? seatName(room.seats, s.player) : s.user),
         )
         const bar = document.createElement('progress')
         bar.max = 100
@@ -374,7 +388,10 @@ export class OnlinePanel {
     return (
       (entry ? mapTitle(entry) : room.launch.map.title) +
       ' · ' +
-      tr('房主 {0}', room.host) +
+      tr(
+        '房主 {0}',
+        seatName(room.seats, room.seats.find((s) => s.user === room.host)?.player ?? 0) ?? room.host,
+      ) +
       ' · ' +
       phases[room.phase]
     )
@@ -389,7 +406,8 @@ export class OnlinePanel {
     element('netLogin').hidden = !!user
     element('netBrowser').hidden = !user || !!room
     element('netRoom').hidden = !room
-    element('netIdentity').textContent = user ?? ''
+    element('netIdentity').textContent =
+      room && session.own ? (seatName(room.seats, session.own.player) ?? '') : (user ?? '')
     element('findFilms').hidden = !gallery
     button('prevFilm').disabled = !gallery?.offset
     button('nextFilm').disabled = !gallery?.more

@@ -5,6 +5,7 @@ const publicHost = process.env.WEB_PUBLIC_HOST?.trim().toLowerCase()
 const handle = createWebHandler({
   allowEditing: !publicHost,
   serverUrl: process.env.WEB_SERVER_URL,
+  parentOrigin: process.env.WEB_PARENT_ORIGIN,
 })
 const server = createServer((req, res) => {
   const host = req.headers.host?.toLowerCase()

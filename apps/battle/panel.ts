@@ -191,8 +191,7 @@ export class Panel {
                     '玩家 {0}{1} · {2}',
                     p,
                     g.rules.map.match!.teams[p] ? tr(' ({0}队)', g.rules.map.match!.teams[p]) : '',
-                    g.online?.start.room.seats[p - 1]?.user ??
-                      countryName(g.rules.map.match!.countries[p]!),
+                    g.playerName(p) ?? countryName(g.rules.map.match!.countries[p]!),
                   ),
               String(p),
             ),

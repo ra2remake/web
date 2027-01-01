@@ -23,7 +23,12 @@ const { editorHost } = await import('./editors.mjs')
 
 // Node request listener or a connect-style middleware. No socket or process
 // lifecycle is owned by this module. Each host controls its own content cache.
-export function createWebHandler({ allowEditing = false, rootPage = true, serverUrl } = {}) {
+export function createWebHandler({
+  allowEditing = false,
+  rootPage = true,
+  serverUrl,
+  parentOrigin,
+} = {}) {
   let serverTag = ''
   if (serverUrl) {
     const url = new URL(serverUrl)
@@ -32,6 +37,11 @@ export function createWebHandler({ allowEditing = false, rootPage = true, server
     const safe = url.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
     serverTag = '<meta name="battle-server" content="' + safe + '" />'
   }
+  if (
+    parentOrigin &&
+    (!serverUrl || new URL(parentOrigin).origin !== parentOrigin || !/^https?:/.test(parentOrigin))
+  )
+    throw Error('Invalid spectator deployment')
   let battle
   const editors = editorHost(() => {
     battle = undefined
@@ -79,6 +89,27 @@ export function createWebHandler({ allowEditing = false, rootPage = true, server
       })
     if (req.method !== 'GET')
       return typeof next === 'function' ? next() : send(res, 'text/plain', 'Forbidden', 403)
+    if (url === '/embed/spectator' && parentOrigin) {
+      res.setHeader('Content-Security-Policy', 'frame-ancestors ' + parentOrigin)
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      const shell = readFileSync(resolve(root, 'apps/battle/index.html'), 'utf8')
+      return send(
+        res,
+        'text/html',
+        shell
+          .replace('/battle/main.js', '/battle/spectator.js')
+          .replace(
+            '</head>',
+            () =>
+              serverTag +
+              '<meta name="spectator-parent" content="' +
+              parentOrigin +
+              '">' +
+              '<style>#front,#menu,#networkChat,#serverSave,#again,#pause,#resultFilm,#onlineFilm,#treeButton,#help{display:none!important}' +
+              '@media(max-width:820px){header #cash,header #fps,header #mapTitle,header #follow{display:none!important}}</style></head>',
+          ),
+      )
+    }
     if (battleFiles.has(url)) {
       const type = url.endsWith('.css') ? 'text/css' : 'text/html'
       const file = readFileSync(resolve(root, battleFiles.get(url)))

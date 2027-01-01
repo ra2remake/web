@@ -72,7 +72,7 @@ export class Standings {
     button.dataset.player = String(player)
     button.style.setProperty('--player', g.colors[player]!)
     const match = g.rules.map.match!
-    const name = g.online?.start.room.seats[player - 1]?.user ?? countryName(match.countries[player]!)
+    const name = g.playerName(player) ?? countryName(match.countries[player]!)
     const team = match.teams[player]
     const label = name + (team ? tr(' ({0}队)', team) : '')
     button.title = tr('跟随 {0}', player + '  ' + label)

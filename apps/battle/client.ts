@@ -1,4 +1,5 @@
 import type { OnlineSeat } from '@ra2remake/client/index.js'
+import { seatName, type RoomSeat } from '@ra2remake/client/index.js'
 import { seatView, defeatViews } from '@ra2remake/view/apps/seat.js'
 import { Selection } from '@ra2remake/view/apps/render/selection.js'
 import type { LocalNames } from '@ra2remake/view/apps/bridge.js'
@@ -157,6 +158,11 @@ export function clock(ticks: number, tickRate: number, countdown = false) {
   return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0')
 }
 export class Client {
+  playerName(player: number) {
+    const seats = this.online?.start.room.seats ?? this.displaySeats
+    return seats && seatName(seats, player)
+  }
+  private readonly displaySeats: RoomSeat[] | undefined
   readonly signals: FieldSignals
   readonly alerts = new RadarAlerts()
   scatter() {
@@ -289,6 +295,7 @@ export class Client {
     options: Options = {},
     readonly online?: OnlineSeat,
   ) {
+    this.displaySeats = options.file?.competition?.seats
     sprites.alias(data.actorAliases ?? {})
     this.match = online?.match ?? localMatch(data.packs, data.id, seed, auto, options)
     this.localPlayer =

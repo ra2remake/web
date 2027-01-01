@@ -2,6 +2,7 @@ import { describe } from '@ra2remake/engine/apps/local-match.js'
 import { mechanics } from '@ra2remake/mechanics/mods/editions.js'
 import { activeBots } from '@ra2remake/mechanics/apps/bot-catalog.js'
 import {
+  seatName,
   spectatorLimit,
   type Room,
   type RoomSeat,
@@ -179,6 +180,15 @@ export class RoomPanel {
     const labels = new Map(
       room.bots.map((id) => [id, caption(bots.find((b) => b.id === id)?.label ?? id, id)]),
     )
+    const owner = session.welcome?.extensions?.provider
+    const refresh = button('refreshBots')
+    refresh.hidden =
+      !manage ||
+      !owner ||
+      !room.launch.enabled.includes(owner) ||
+      !!session.maps.get(room.launch.map.hash)?.lobby?.disableBots
+    refresh.onclick = () => session.refreshBots()
+    for (const bot of session.directory) labels.set(bot.controllerId, bot.label)
     seats.replaceChildren(...room.seats.map((s) => this.seat(s, room, labels, manage, editable)))
     element('watchCount').textContent =
       room.policies.spectators === 'off'
@@ -202,6 +212,8 @@ export class RoomPanel {
         (room.seats.filter((s) => s.user || s.bot).length < this.session.minimumPlayers
           ? ' · ' + tr('至少需要 {0} 个参战席位', this.session.minimumPlayers)
           : '')
+    if (room.saveDisabled === 'BOT_SAVE_UNSUPPORTED')
+      element('phaseHint').textContent += ' · ' + tr('比赛 Bot 不支持存档')
     element('netRoom').classList.toggle('confirming', confirming)
     if (
       !balanced(
@@ -230,11 +242,18 @@ export class RoomPanel {
     index.textContent = String(s.player)
     index.style.color = s.color
     const controller: [string, string][] = []
-    if (s.user) controller.push(['user', s.user + (s.user === room.host ? ' ★' : '')])
+    if (s.user)
+      controller.push(['user', seatName(room.seats, s.player)! + (s.user === room.host ? ' ★' : '')])
     else if (!rule?.bot) controller.push(['open', tr('开放玩家')])
     if (!rule?.bot) controller.push(['closed', tr('关闭席位')])
     for (const [id, label] of bots)
       if (allowedController(lobby, s.player, id)) controller.push([id, label])
+    if (s.selection && !bots.has(s.selection.controllerId))
+      controller.push([s.selection.controllerId, s.selection.label])
+    if (s.identity && s.bot) {
+      const option = controller.find(([id]) => id === s.bot)
+      if (option) option[1] = seatName(room.seats, s.player)!
+    }
     const change = field(
       'controller',
       tr('席位 {0}', s.player),
@@ -243,7 +262,9 @@ export class RoomPanel {
       manage && !mine && !rule?.bot,
       (controller) => send({ type: 'slot', seat: s.player, controller }),
     )
-    change.title = change.selectedOptions[0]?.text ?? ''
+    change.title = s.identity
+      ? s.identity.nickname + '（' + s.identity.username + '）'
+      : (change.selectedOptions[0]?.text ?? '')
     row.append(index, change)
     const edit = editable && (mine || (manage && !s.user && !s.closed))
     const country = field(

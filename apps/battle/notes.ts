@@ -64,7 +64,7 @@ export function matchNotes(
       const country = config.countries[id]!
       const automated = match.replay ? match.strategies[i] !== 'manual' : match.automated(id)
       return [
-        tr('{0} 号 {1}', id, game.online?.start.room.seats[i]?.user ?? controller(automated)),
+        tr('{0} 号 {1}', id, game.playerName(id) ?? controller(automated)),
         countryName(country),
         tr('位置 {0}', Number(slots[i] ?? i) + 1),
         config.teams[id] ? tr('{0} 队', config.teams[id]) : tr('独立'),

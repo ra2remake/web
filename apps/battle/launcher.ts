@@ -46,7 +46,10 @@ import { Scene } from './scene.js'
 import { matchNotes } from './notes.js'
 import { Textures, colors as teamColors } from './textures.js'
 
-const query = new URLSearchParams(location.search)
+import { decodeProfile } from '@ra2remake/view/apps/profile.js'
+import { catalog as gameCatalog } from '@ra2remake/game/apps/mods.js'
+const embedded = !!document.querySelector('meta[name="spectator-parent"]')
+const query = new URLSearchParams(embedded ? '' : location.search)
 const load = element('loading'),
   progress = element<HTMLProgressElement>('progress')
 const soundtrack = new Soundtrack()
@@ -80,6 +83,10 @@ async function fetchLocal(path: string) {
   return response
 }
 export function failure(error: unknown) {
+  if (embedded) {
+    window.dispatchEvent(new Event('spectator-render-failed'))
+    return
+  }
   const reason = modError(error)
   const missing = reason.match(/NO_DEPLOYMENT_AREA (\d+)/)
   const message = missing ? tr('玩家 {0} 的出生点附近无法展开，请更换位置或减少人数', missing[1]) : reason
@@ -127,7 +134,7 @@ async function start(
   try {
     const loaded = () => {
       progress.value++
-      if (network && network.session.room?.id === network.start.room.id)
+      if (!embedded && network && network.session.room?.id === network.start.room.id)
         network.session.connection.send({
           type: 'progress',
           room: network.start.room.id,
@@ -221,6 +228,7 @@ async function start(
     stopPreview()
     game.shroud = game.savedShroud ?? profile.options.shroud
     applyOptions(game)
+    if (embedded) game.quiet = true
     const speed = params.get('initialSpeed')
     if (speed && /^[1-5]$/.test(speed)) select('speed').value = speed
     soundtrack.apply(media, profile.options, false)
@@ -299,6 +307,7 @@ async function start(
       manual.scrollTop = 0
     }
     button('sound').onclick = () => {
+      if (embedded && game.quiet) unlockAudio()
       game.quiet = !game.quiet
       if (game.quiet) mixer.reset()
       else game.sound('select')
@@ -317,6 +326,7 @@ async function start(
           game.match.presentationChanged ? tr(' · 表现资源有变化') : '',
         ),
       )
+    else if (embedded) say(tr('观战席'))
     else if (game.online) say(tr('联机对战 · 按回车键进行全场聊天'))
     else if (game.auto) say(tr('观战模式 · 可切换全图与玩家视野'))
     else if (game.rules.map.match?.front) say(tr('请在步兵或载具页生产部队，按 O 查看解锁时间'))
@@ -347,9 +357,17 @@ export function report(game: Client) {
   const h = document.createElement('h2')
   const victors = game.view.info.outcome?.winners
   h.textContent = victors
-    ? tr('第 {0} 队获胜 · 玩家 {1}', game.rules.map.match!.teams[victors[0]!], victors.join(tr('、')))
+    ? tr(
+        '第 {0} 队获胜 · 玩家 {1}',
+        game.rules.map.match!.teams[victors[0]!],
+        victors.map((id) => game.playerName(id) ?? id).join(tr('、')),
+      )
     : winner
-      ? tr('玩家 {0} · {1} 获胜', winner, countryName(game.rules.map.match!.countries[winner]!))
+      ? tr(
+          '玩家 {0} · {1} 获胜',
+          game.playerName(winner) ?? winner,
+          countryName(game.rules.map.match!.countries[winner]!),
+        )
       : tr('平局')
   const summary = document.createElement('div')
   summary.className = 'outcome'
@@ -370,8 +388,7 @@ export function report(game: Client) {
     const team = game.rules.map.match!.teams[player]
     const name = row.insertCell()
     name.style.borderLeftColor = game.colors[player]!
-    name.textContent =
-      (game.online?.start.room.seats[player - 1]?.user ?? player) + ' · ' + countryName(b.country)
+    name.textContent = (game.playerName(player) ?? player) + ' · ' + countryName(b.country)
     if (won) {
       row.className = 'victor'
       const mark = document.createElement('strong')
@@ -447,7 +464,47 @@ export function frame(at: number) {
       if (!game.online) void archive.write('replay', 'auto')
     }
   } else active?.fps.reset()
-  requestAnimationFrame(frame)
+  if (!embedded || active) animation = requestAnimationFrame(frame)
+}
+let animation = 0
+export function stopSpectator() {
+  cancelAnimationFrame(animation)
+  dispose()
+  load.hidden = true
+  document.body.dataset.page = 'front'
+  delete document.body.dataset.ready
+  for (const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) d.close()
+}
+export async function spectatorResources() {
+  const data = (await (await fetchLocal('/battle/manifest')).json()) as BattleCatalog
+  if (!data.available) throw Error('RESOURCES_UNAVAILABLE')
+  profile = decodeProfile(data, gameCatalog, () => null).profile
+  profile.options.music = 0
+  profile.options.volume = 0
+  setLanguage(profile.options.language)
+  bindMarkup(document)
+  const maps = (await (await fetchLocal('/battle/maps')).json()) as Entry[]
+  return {
+    mods: data.networkMods ?? [],
+    maps,
+    async play(session: OnlineLobby, message: Start) {
+      const catalog = available(data, profile)
+      const selected = session.selection(message, catalog)
+      const media = new Media(data, selected.plan)
+      media.skin()
+      selected.params.set('mods', media.ids.join(','))
+      const result = await start(
+        { ...selected, catalog, media, auto: false, seed: 0 },
+        undefined,
+        undefined,
+        { session, start: message },
+      )
+      if (!result || result.game.ground.warnings.length || result.game.sprites.warnings.length)
+        throw Error('RESOURCES_UNAVAILABLE')
+      animation = requestAnimationFrame(frame)
+      return result.game
+    },
+  }
 }
 
 function recoverAudio() {
